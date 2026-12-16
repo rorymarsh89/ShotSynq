@@ -78,6 +78,10 @@ pub struct Session {
     redo: Vec<Snapshot>,
     /// Last nudge (clip path, when), so a run of nudges is one undo step
     last_nudge: Option<(String, std::time::Instant)>,
+    /// Counts the times the timeline was moved to start at 0, and by how much
+    /// the last time, so the app can glide the clips instead of jumping
+    shift_seq: u64,
+    last_shift: f64,
 }
 
 /// Everything an undo restores: the lanes and whether they're synced.
@@ -88,6 +92,23 @@ struct Snapshot {
 }
 
 const UNDO_LIMIT: usize = 100;
+
+/// Move every placed clip by the same amount so the earliest one starts at 0.
+/// The gaps between clips are real time and stay as they are: only empty
+/// time before the first clip goes (left behind by deleting or dragging it).
+/// Unsynced clips have no time of their own; they're laid out after the
+/// synced ones and follow. Pins are relative, so they stay right. Returns
+/// how far the clips moved.
+pub fn rebase_tracks(tracks: &mut [Track]) -> f64 {
+    let min = tracks.iter().flat_map(|t| &t.clips).filter(|c| c.synced).map(|c| c.offset).fold(f64::INFINITY, f64::min);
+    if !min.is_finite() || min <= 1e-9 {
+        return 0.0;
+    }
+    for c in tracks.iter_mut().flat_map(|t| t.clips.iter_mut()).filter(|c| c.synced) {
+        c.offset = (c.offset - min).max(0.0);
+    }
+    min
+}
 
 impl Session {
     pub fn new() -> Self {
@@ -300,6 +321,17 @@ impl Session {
             self.checkpoint();
             self.tracks.remove(i);
             self.reindex_batches(|ti| if ti == i { None } else if ti > i { Some(ti - 1) } else { Some(ti) });
+            self.rebase();
+        }
+    }
+
+    /// Start the timeline at its earliest clip (see `rebase_tracks`). Part of
+    /// the edit that called it, so it undoes with that edit.
+    fn rebase(&mut self) {
+        let shift = rebase_tracks(&mut self.tracks);
+        if shift > 0.0 {
+            self.shift_seq += 1;
+            self.last_shift = shift;
         }
     }
 
@@ -466,6 +498,12 @@ impl Session {
         }
         self.last_nudge = nudge.then(|| (path.clone(), std::time::Instant::now()));
         self.place(ti, ci, offset);
+        // Not while nudging: the app sends each nudge in a run as a position,
+        // which a shift underneath would throw off. The next edit (or the
+        // export) catches up.
+        if !nudge {
+            self.rebase();
+        }
         true
     }
 
@@ -485,6 +523,7 @@ impl Session {
         for &(ti, ci, offset) in &ok {
             self.place(ti, ci, offset);
         }
+        self.rebase();
         ok.len()
     }
 
@@ -564,6 +603,7 @@ impl Session {
         c.sync_note = Some("removed by you".into());
         let t = &mut self.tracks[ti];
         t.synced = t.clips.iter().any(|c| c.synced);
+        self.rebase();
     }
 
     // ── Undo / redo ────────────────────────────────────────────────────────
@@ -658,6 +698,7 @@ impl Session {
         if self.tracks.get(ti).is_some_and(|t| ci < t.clips.len()) {
             self.checkpoint();
             self.tracks[ti].clips.remove(ci);
+            self.rebase();
         }
         self.finish_batches();
     }
@@ -675,6 +716,7 @@ impl Session {
         for t in &mut self.tracks {
             t.clips.retain(|c| !paths.contains(&c.path));
         }
+        self.rebase();
         self.finish_batches();
     }
 
@@ -691,6 +733,8 @@ impl Session {
         let removed = before - self.tracks.iter().map(|t| t.clips.len()).sum::<usize>();
         if removed == 0 {
             self.drop_checkpoint();
+        } else {
+            self.rebase();
         }
         removed
     }
@@ -915,6 +959,9 @@ impl Session {
                 "fps": self.timeline_fps(),
                 "footage": all.iter().map(|c| c.duration).sum::<f64>(),
                 "sync_seconds": self.last_sync_secs,
+                // Changes when the clips all moved left to start at 0
+                "shift_seq": self.shift_seq,
+                "last_shift": self.last_shift,
             },
         })
     }
@@ -984,6 +1031,64 @@ mod tests {
         assert!(!s.tracks[1].clips[0].manual);
         assert!(s.redo());
         assert_eq!(s.tracks[1].clips[0].offset, 12.0);
+    }
+
+    /// cam1 0-60 and cam2 100-150 synced, a recorder clip not yet placed
+    fn spread_out() -> Session {
+        let mut s = two_lanes();
+        s.tracks[0].clips.push(Clip { path: "cam2".into(), offset: 100.0, duration: 50.0, synced: true, is_video: true, ..Default::default() });
+        s.tracks[1].clips[0].offset = 3.0; // stale: not synced, so it has no time of its own
+        s
+    }
+
+    #[test]
+    fn deleting_the_first_clip_starts_the_timeline_at_the_next() {
+        let mut s = spread_out();
+        s.move_clip(1, 0, 130.0, false); // placed by hand on cam2
+        s.delete_clips(&[(0, 0)]);
+        assert_eq!(s.tracks[0].clips[0].offset, 0.0); // cam2
+        assert_eq!(s.tracks[1].clips[0].offset, 30.0); // the gap between them kept
+        assert_eq!(s.tracks[1].clips[0].pin, Some(("cam2".to_string(), 30.0)));
+        assert_eq!(s.state()["timeline"]["last_shift"], 100.0);
+        s.undo(); // the delete and the shift together
+        assert_eq!(s.tracks[0].clips[0].offset, 0.0);
+        assert_eq!(s.tracks[0].clips[1].offset, 100.0);
+        assert_eq!(s.tracks[1].clips[0].offset, 130.0);
+    }
+
+    #[test]
+    fn dragging_the_first_clip_later_shifts_everything_back() {
+        let mut s = spread_out();
+        s.move_clip(0, 0, 20.0, false);
+        assert_eq!(s.tracks[0].clips[0].offset, 0.0);
+        assert_eq!(s.tracks[0].clips[1].offset, 80.0);
+        assert_eq!(s.tracks[1].clips[0].offset, 3.0); // unsynced: left alone
+    }
+
+    #[test]
+    fn nudges_leave_the_shift_for_later_and_the_export() {
+        let mut s = spread_out();
+        s.move_clip(0, 0, 0.04, true);
+        assert!((s.tracks[0].clips[0].offset - 0.04).abs() < 1e-9);
+        let mut t = s.tracks.clone();
+        assert!((rebase_tracks(&mut t) - 0.04).abs() < 1e-9);
+        assert_eq!(t[0].clips[0].offset, 0.0);
+        s.delete_clips(&[(1, 0)]);
+        assert_eq!(s.tracks[0].clips[0].offset, 0.0);
+    }
+
+    #[test]
+    fn removing_from_the_sync_or_the_track_also_shifts() {
+        let mut s = spread_out();
+        s.unsync_clip(0, 0);
+        assert_eq!(s.tracks[0].clips[1].offset, 0.0);
+        let mut s = spread_out();
+        s.tracks.swap(0, 1);
+        s.tracks[1].clips.remove(1);
+        s.tracks[0].clips[0].synced = true;
+        s.tracks[0].clips[0].offset = 40.0;
+        s.remove_track(1); // cam at 0 goes; the recorder at 40 is first now
+        assert_eq!(s.tracks[0].clips[0].offset, 0.0);
     }
 
     #[test]

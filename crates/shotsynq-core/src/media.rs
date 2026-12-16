@@ -11,7 +11,8 @@ use std::sync::Arc;
 pub const SYNC_SAMPLE_RATE: u32 = 16000;
 const WAVEFORM_BARS: usize = 300;
 
-/// Locate ffmpeg/ffprobe: $SYNCUP_FFMPEG_DIR, then beside the app, then PATH.
+/// Locate ffmpeg/ffprobe: $SYNCUP_FFMPEG_DIR, then beside the app, then (Linux
+/// packages) the app's own lib folder, then PATH.
 pub fn tool_path(name: &str) -> PathBuf {
     let exe = if cfg!(windows) { format!("{name}.exe") } else { name.to_string() };
     if let Ok(dir) = std::env::var("SYNCUP_FFMPEG_DIR") {
@@ -25,6 +26,15 @@ pub fn tool_path(name: &str) -> PathBuf {
             let p = dir.join(&exe);
             if p.exists() {
                 return p;
+            }
+            // The .deb and AppImage keep ShotSynq's FFmpeg in usr/lib/ShotSynq,
+            // beside usr/bin/shotsynq, so it never clashes with a system FFmpeg
+            #[cfg(target_os = "linux")]
+            {
+                let p = dir.join("../lib/ShotSynq").join(&exe);
+                if p.exists() {
+                    return p;
+                }
             }
         }
     }
@@ -47,7 +57,7 @@ pub fn check_tools() -> Result<(), String> {
     for t in ["ffmpeg", "ffprobe"] {
         let ok = command(t).arg("-version").stdout(Stdio::null()).stderr(Stdio::null()).status();
         if !matches!(ok, Ok(s) if s.success()) {
-            return Err(format!("{t} not found. It should sit beside ShotSynq.exe or be on PATH."));
+            return Err(format!("{t} not found. It should sit beside the ShotSynq app or be on PATH."));
         }
     }
     Ok(())

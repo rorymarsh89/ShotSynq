@@ -1,4 +1,6 @@
 /target
 /src-tauri/gen
 /src-tauri/binaries/*.exe
+/src-tauri/binaries/ffmpeg-*
+/src-tauri/binaries/ffprobe-*
 /src-tauri/binaries/FFMPEG-*.txt

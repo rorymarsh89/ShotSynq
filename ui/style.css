@@ -789,7 +789,10 @@ html, body { font-size: 14px; background: #121316; }
 
 /* Sidebar tracks scroll with the timeline (Shift+scroll) */
 .sidebar { overflow: hidden; }
-#sidebar-tracks { flex: none; overflow: hidden; min-height: 0; }
+/* The script sizes the list to end with the tracks area; it shrinks from that
+   so the About line under it is never clipped */
+#sidebar-tracks { flex: 0 1 auto; overflow: hidden; min-height: 0; }
+.about { flex-shrink: 0; }
 
 /* Unsynced panel, docked under the timeline */
 .unsynced-panel {

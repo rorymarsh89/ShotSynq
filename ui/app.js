@@ -80,6 +80,23 @@ const app = {
     if (this._note) { this.setStatus(this._note, 'default'); this._note = null; }
     if (before) this._animateSync(before, state.status);
     if (smooth) this._smoothLayout(smooth);
+    // The timeline was moved to start at its first clip (after a delete or a
+    // drag left empty time before it): every clip glides left together
+    const tl = state.timeline, ptl = prev && prev.timeline;
+    if (ptl && tl.shift_seq !== ptl.shift_seq && tl.synced && !before && this._animEnabled()) this._glideShift(tl.last_shift);
+  },
+
+  _glideShift(secs) {
+    const dx = secs * this._pps;
+    if (!(dx >= 1)) return;
+    document.querySelectorAll('#tracks-inner .clip').forEach(el => {
+      el.style.transition = 'none';
+      el.style.transform = `translateX(${dx}px)`;
+      void el.offsetWidth;
+      el.style.transition = 'transform 320ms cubic-bezier(.2,.7,.2,1)';
+      el.style.transform = '';
+      setTimeout(() => { el.style.transition = ''; }, 340);
+    });
   },
 
   // Where every clip and track label is on screen, by name
@@ -2075,3 +2092,10 @@ window.addEventListener('resize', () => {
 // Init zoom controls once DOM is ready
 app._initWheelZoom();
 app._initZoomBar();
+
+// Name the file manager the way each OS does (the HTML says File Explorer)
+(() => {
+  const ua = navigator.userAgent;
+  const btn = document.querySelector('[data-action="reveal-clip"]');
+  if (btn && !/Windows/.test(ua)) btn.textContent = /Mac OS/.test(ua) ? 'Show in Finder' : 'Show in File Manager';
+})();

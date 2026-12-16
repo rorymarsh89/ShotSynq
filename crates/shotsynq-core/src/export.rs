@@ -139,9 +139,13 @@ pub fn make_url(path: &str) -> String {
             enc.push_str(&format!("%{b:02X}"));
         }
     }
-    // Python: "file://localhost/" + quote(abs). On Windows abs starts "C:/",
-    // on POSIX it starts "/", giving "file://localhost//..." — kept as-is.
-    format!("file://localhost/{enc}")
+    // Windows paths start "C:/", POSIX paths already start "/": join them so
+    // both give a single slash after the host ("file://localhost/home/...").
+    if enc.starts_with('/') {
+        format!("file://localhost{enc}")
+    } else {
+        format!("file://localhost/{enc}")
+    }
 }
 
 struct Ch {
@@ -637,4 +641,21 @@ pub fn export(tracks: &[Track], fmt: Format, path: &str, opts: ExportOptions) ->
     }
     .ok_or("Nothing to export")?;
     std::fs::write(path, xml).map_err(|e| format!("Could not write {path}: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::make_url;
+
+    #[cfg(unix)]
+    #[test]
+    fn posix_url_has_single_slash_after_host() {
+        assert_eq!(make_url("/home/me/Card A/clip 1.mov"), "file://localhost/home/me/Card%20A/clip%201.mov");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_url_keeps_drive_letter() {
+        assert_eq!(make_url(r"C:\Shoot\clip 1.mov"), "file://localhost/C:/Shoot/clip%201.mov");
+    }
 }

@@ -344,7 +344,7 @@ fn clip_path(st: &State<AppState>, track_index: usize, clip_index: usize) -> Opt
 }
 
 /// Open the clip's source file in its default app (reveal=false), or show it
-/// selected in File Explorer (reveal=true).
+/// selected in the file manager (reveal=true).
 #[tauri::command]
 fn open_clip(app: AppHandle, st: State<AppState>, track_index: usize, clip_index: usize, reveal: bool) {
     let Some(path) = clip_path(&st, track_index, clip_index) else { return };
@@ -362,7 +362,7 @@ fn open_clip(app: AppHandle, st: State<AppState>, track_index: usize, clip_index
             } else {
                 c.raw_arg(format!("\"{path}\""));
             }
-            c.spawn()
+            c.spawn().map(|_| ())
         }
         #[cfg(target_os = "macos")]
         {
@@ -370,21 +370,46 @@ fn open_clip(app: AppHandle, st: State<AppState>, track_index: usize, clip_index
             if reveal {
                 c.arg("-R");
             }
-            c.arg(&path).spawn()
+            c.arg(&path).spawn().map(|_| ())
         }
         #[cfg(all(unix, not(target_os = "macos")))]
         {
-            let target = if reveal {
-                std::path::Path::new(&path).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or(path.clone())
+            if reveal && reveal_in_file_manager(&path) {
+                Ok(())
             } else {
-                path.clone()
-            };
-            std::process::Command::new("xdg-open").arg(target).spawn()
+                let target = if reveal {
+                    std::path::Path::new(&path).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or(path.clone())
+                } else {
+                    path.clone()
+                };
+                std::process::Command::new("xdg-open").arg(target).spawn().map(|_| ())
+            }
         }
     };
     if let Err(e) = result {
         set_status(&app, &format!("Couldn't open the file: {e}"), "error");
     }
+}
+
+/// Ask the desktop's file manager to open the folder with the file selected
+/// (the freedesktop FileManager1 interface: Nautilus, Dolphin, Nemo, Caja,
+/// Thunar and others). False if no file manager answered.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn reveal_in_file_manager(path: &str) -> bool {
+    let uri = export::make_url(path).replacen("file://localhost", "file://", 1);
+    std::process::Command::new("gdbus")
+        .args([
+            "call", "--session",
+            "--dest", "org.freedesktop.FileManager1",
+            "--object-path", "/org/freedesktop/FileManager1",
+            "--method", "org.freedesktop.FileManager1.ShowItems",
+            &format!("['{}']", uri.replace('\'', "%27")),
+            "",
+        ])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
 }
 
 #[tauri::command]
@@ -487,7 +512,10 @@ async fn export_timeline(app: AppHandle, fmt: String, strip_camera_audio: bool, 
     let Some(path) = picked.and_then(|p| p.into_path().ok()) else {
         return json!({"success": false});
     };
-    let tracks = app.state::<AppState>().session.lock().unwrap().tracks.clone();
+    let mut tracks = app.state::<AppState>().session.lock().unwrap().tracks.clone();
+    // The exported timeline starts at the first clip, even if a nudge just
+    // left a gap before it
+    shotsynq_core::session::rebase_tracks(&mut tracks);
     let opts = export::ExportOptions { strip_camera_audio, drop_unsynced };
     match export::export(&tracks, format, &path.to_string_lossy(), opts) {
         Ok(()) => json!({"success": true, "path": path.file_name().unwrap_or_default().to_string_lossy()}),

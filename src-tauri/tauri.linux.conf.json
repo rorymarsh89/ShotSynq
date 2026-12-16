@@ -1,0 +1,17 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "targets": ["appimage", "deb"],
+    "category": "Video",
+    "longDescription": "Add the camera and audio recordings from a shoot and ShotSynq lines them up by their sound, then exports a timeline for Premiere Pro, DaVinci Resolve or Final Cut Pro.",
+    "externalBin": [],
+    "resources": {
+      "binaries/ffmpeg-x86_64-unknown-linux-gnu": "ffmpeg",
+      "binaries/ffprobe-x86_64-unknown-linux-gnu": "ffprobe"
+    },
+    "linux": {
+      "deb": { "section": "video" },
+      "appimage": { "bundleMediaFramework": false }
+    }
+  }
+}

@@ -5,10 +5,9 @@ ShotSynq itself is released under the MIT License (see LICENSE.txt).
 It includes or uses the following third-party software.
 
 
-FFmpeg (ffmpeg.exe, ffprobe.exe)
---------------------------------
-ShotSynq ships unmodified FFmpeg executables, built by gyan.dev
-("essentials" build), and runs them as separate programs to read media
+FFmpeg (ffmpeg, ffprobe)
+------------------------
+ShotSynq ships unmodified FFmpeg executables and runs them as separate programs to read media
 files. FFmpeg is licensed under the GNU General Public License version 3
 (GPLv3) in this build. The full licence text is in FFMPEG-LICENSE.txt and
 the exact version shipped is recorded in FFMPEG-VERSION.txt, both next to
@@ -16,7 +15,8 @@ this file.
 
   FFmpeg project and source code:  https://ffmpeg.org/download.html
                                    https://github.com/FFmpeg/FFmpeg
-  Build used (with source links):  https://www.gyan.dev/ffmpeg/builds/
+  Windows build (with source links): https://www.gyan.dev/ffmpeg/builds/
+  Linux build (with source links):   https://johnvansickle.com/ffmpeg/
 
 You may request the corresponding source for the shipped FFmpeg build at
 any time by contacting the ShotSynq author; it is also available from the
