@@ -87,5 +87,7 @@ jobs:
           version="${tag#v}"
           notes=".github/release-notes/${version}.md"
           [ -f "$notes" ] || { echo "Missing $notes" >&2; exit 1; }
-          ls -l dist
-          gh release create "$tag" dist/* --draft --title "ShotSynq ${version}" --notes-file "$notes"
+          # The Linux files arrive in appimage/ and deb/ folders: upload the files
+          mapfile -t files < <(find dist -type f)
+          printf '%s\n' "${files[@]}"
+          gh release create "$tag" "${files[@]}" --draft --title "ShotSynq ${version}" --notes-file "$notes"
