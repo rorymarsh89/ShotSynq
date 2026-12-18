@@ -35,6 +35,7 @@ For one camera and one recorder, often yes. For a whole shoot, not well:
 2. **Synchronise.** Clips slide into place, usually in about a second.
 3. **Check.** Weak matches are marked in amber: **Keep** or **Remove** each one. Anything that couldn't be synced sits in red at the end of the timeline. Move clips by dragging or with `,` and `.`; undo with Ctrl+Z.
 4. **Export.** Pick your editor. Your original files are referenced, never copied or changed.
+   Or pick **Clips with recorder audio** to get a new MOV of each camera clip with the recorder sound laid in, cut to the clip (picture copied untouched, camera audio kept as extra tracks unless you remove it).
 
 **Works with** anything FFmpeg can read with an audio track: MP4, MOV, MXF, MTS, MKV, WAV/BWF, FLAC, MP3 and more, including **Blackmagic RAW** and **ARRI MXF**.
 
@@ -88,6 +89,7 @@ cargo tauri build    # build an AppImage and a .deb
 | `crates/shotsynq-core/src/engine.rs` | The sync engine (settings at the top) |
 | `crates/shotsynq-core/src/media.rs` | Reading media through FFmpeg |
 | `crates/shotsynq-core/src/export.rs` | XML export |
+| `crates/shotsynq-core/src/remux.rs` | Clips with recorder audio laid in |
 | `crates/shotsynq-core/src/session.rs` | Tracks, edits and undo |
 | `src-tauri/`, `ui/` | The app window and interface |
 

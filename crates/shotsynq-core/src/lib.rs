@@ -4,4 +4,5 @@ pub mod engine;
 pub mod export;
 pub mod media;
 pub mod model;
+pub mod remux;
 pub mod session;

@@ -41,7 +41,7 @@ pub fn tool_path(name: &str) -> PathBuf {
     PathBuf::from(exe)
 }
 
-fn command(name: &str) -> Command {
+pub(crate) fn command(name: &str) -> Command {
     #[allow(unused_mut)]
     let mut c = Command::new(tool_path(name));
     #[cfg(windows)]
