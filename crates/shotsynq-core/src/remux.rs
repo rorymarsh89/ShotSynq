@@ -235,8 +235,8 @@ pub fn ffmpeg_args(job: &Job, kind: Kind, out: &str, lead: f64, camera_audio_str
     }
     for ci in 0..cam {
         let i = job.recorders.len() + ci;
-        a.extend([format!("-metadata:s:a:{i}"), "title=Camera".into()]);
-        a.extend([format!("-metadata:s:a:{i}"), "handler_name=Camera".into()]);
+        a.extend([format!("-metadata:s:a:{i}"), "title=Camera Audio".into()]);
+        a.extend([format!("-metadata:s:a:{i}"), "handler_name=Camera Audio".into()]);
     }
     if let Some(tc) = &job.timecode {
         a.extend(["-metadata:s:v:0".into(), format!("timecode={tc}")]);
