@@ -112,18 +112,21 @@
   <!-- Export dialog -->
   <div class="modal-overlay" id="export-dialog" style="display:none">
     <div class="modal export-modal" role="dialog" aria-labelledby="export-title">
-      <div class="modal-title" id="export-title">Export timeline</div>
-      <div class="modal-sub">Editor</div>
+      <div class="modal-title" id="export-title">Export</div>
+      <div class="modal-sub">Timeline</div>
       <div class="editor-cards">
         <button type="button" class="editor-card" data-fmt="premiere"><span class="ec-name">Premiere Pro</span><span class="ec-file">XML</span></button>
         <button type="button" class="editor-card" data-fmt="resolve"><span class="ec-name">DaVinci Resolve</span><span class="ec-file">XML</span></button>
         <button type="button" class="editor-card" data-fmt="fcpxml"><span class="ec-name">Final Cut Pro</span><span class="ec-file">FCPXML</span></button>
       </div>
+      <div class="modal-sub">Individual Clips</div>
+      <button type="button" class="editor-card editor-card-wide" data-fmt="clips"><span class="ec-name">New Clips with Synced Audio</span><span class="ec-file">Files with synced audio added as a new track (.MOV)</span></button>
+      <button type="button" class="editor-card editor-card-wide" data-fmt="wav"><span class="ec-name">Recorder Audio Only</span><span class="ec-file">Files with synced recorder audio cut to each clip, with timecode (.WAV)</span></button>
       <div class="modal-sub">Options</div>
-      <label class="opt-row"><input type="checkbox" id="opt-strip-audio">
-        <span><span class="opt-name">Remove camera audio</span><span class="opt-help">Only where a recorder covers the clip. Camera audio stays where no recorder was running.</span></span></label>
-      <label class="opt-row"><input type="checkbox" id="opt-drop-unsynced">
-        <span><span class="opt-name">Remove unsynced clips</span><span class="opt-help">Otherwise they go on their own tracks at the end of the timeline.</span></span></label>
+      <label class="opt-row" id="opt-strip-row"><input type="checkbox" id="opt-strip-audio">
+        <span><span class="opt-name">Remove camera audio</span></span></label>
+      <label class="opt-row" id="opt-drop-row"><input type="checkbox" id="opt-drop-unsynced">
+        <span><span class="opt-name">Remove unsynced clips</span></span></label>
       <div class="modal-actions">
         <button type="button" class="btn" id="export-cancel">Cancel</button>
         <button type="button" class="btn btn-export next" id="export-go">&#x2191; Export</button>

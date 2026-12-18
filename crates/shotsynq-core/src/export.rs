@@ -197,6 +197,31 @@ fn file_element(file_id: &str, c: &Clip, fps: f64) -> El {
     f
 }
 
+/// Premiere label for a lane: the nearest of Premiere's default label
+/// colours to the lane's colour in ShotSynq, so the timeline looks the same.
+pub fn premiere_label(t: &Track) -> &'static str {
+    // Same order as TRACK_COLORS
+    const LABELS: [&str; 10] = ["Cerulean", "Forest", "Violet", "Caribbean", "Green", "Tan", "Iris", "Teal", "Lavender", "Lavender"];
+    match crate::model::TRACK_COLORS.iter().position(|c| c.eq_ignore_ascii_case(&t.color)) {
+        Some(i) => LABELS[i],
+        None if t.is_video => "Cerulean",
+        None => "Forest",
+    }
+}
+
+fn label(parent: &mut El, t: &Track) {
+    parent.sub("labels").text("label2", premiere_label(t));
+}
+
+/// FCPXML audio role for a lane: recorders under Dialogue, camera sound
+/// under its own "Camera Audio" role, each lane its own subrole.
+pub fn fcpxml_audio_role(t: &Track) -> String {
+    // A dot separates role from subrole, so none in the lane's name
+    let name = t.display_name.replace('.', " ");
+    let name = name.trim();
+    if t.is_video { format!("Camera Audio.{name}") } else { format!("dialogue.{name}") }
+}
+
 fn link(parent: &mut El, media: &str, track: impl ToString, clip: impl ToString, group: impl ToString, r: &str) {
     let l = parent.sub("link");
     l.text("mediatype", media);
@@ -373,6 +398,7 @@ pub fn build_fcp7_xml(tracks: &[Track], project_name: &str, id: IdGen, strip: &H
             rate.text("timebase", tb.to_string());
             master.text("masterclipid", mid.clone());
             master.text("ismasterclip", "TRUE");
+            label(master, t);
             let media = master.sub("media");
             let v_item = id();
             let a_items: Vec<String> = chs.iter().map(|_| id()).collect();
@@ -439,6 +465,7 @@ pub fn build_fcp7_xml(tracks: &[Track], project_name: &str, id: IdGen, strip: &H
             vi.text("start", frames(c.offset, fps).to_string());
             vi.text("end", frames(c.offset + c.duration, fps).to_string());
             vi.text("masterclipid", master_ids[p].clone());
+            label(vi, t);
             vi.add(file_element(&file_ids[p], c, fps));
             let st = vi.sub("sourcetrack");
             st.text("mediatype", "video");
@@ -483,6 +510,7 @@ pub fn build_fcp7_xml(tracks: &[Track], project_name: &str, id: IdGen, strip: &H
             ai.text("start", frames(c.offset, fps).to_string());
             ai.text("end", frames(c.offset + c.duration, fps).to_string());
             ai.text("masterclipid", master_ids[p].clone());
+            label(ai, t);
             ai.add(file_element(&file_ids[p], c, fps));
             let st = ai.sub("sourcetrack");
             st.text("mediatype", "audio");
@@ -590,7 +618,8 @@ pub fn build_fcpxml(tracks: &[Track], project_name: &str, id: IdGen, strip: &Has
                 .attr("lane", lane.to_string())
                 .attr("offset", secs(c.offset))
                 .attr("duration", secs(c.duration))
-                .attr("start", "0s");
+                .attr("start", "0s")
+                .attr("audioRole", fcpxml_audio_role(t));
             if c.is_video && strip.contains(&c.path) {
                 el = el.attr("srcEnable", "video");
             }

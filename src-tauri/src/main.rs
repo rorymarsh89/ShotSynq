@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
-use shotsynq_core::{engine, export, media, session::Session};
+use shotsynq_core::{engine, export, media, remux, session::Session};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 
@@ -22,6 +22,8 @@ struct AppState {
     generation: Mutex<u64>,
     cancel: Mutex<Arc<AtomicBool>>,
     jobs: Mutex<Sender<Job>>,
+    /// Set to stop a clip render in progress.
+    render_cancel: Arc<AtomicBool>,
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
@@ -523,6 +525,57 @@ async fn export_timeline(app: AppHandle, fmt: String, strip_camera_audio: bool, 
     }
 }
 
+/// Write a copy of each synced camera clip with the recorder audio laid in
+/// (video copied untouched), or `wav`: only that audio as a Broadcast WAV
+/// per clip, into a folder the user picks.
+#[tauri::command]
+async fn render_clips(app: AppHandle, strip_camera_audio: bool, wav: bool) -> Value {
+    let kind = if wav { remux::Kind::Wav } else { remux::Kind::Mov };
+    let mut tracks = app.state::<AppState>().session.lock().unwrap().tracks.clone();
+    shotsynq_core::session::rebase_tracks(&mut tracks);
+    let jobs = remux::plan(&tracks, strip_camera_audio);
+    if jobs.is_empty() {
+        return json!({"success": false, "error": "no synced camera clip has recorder audio over it"});
+    }
+    let app2 = app.clone();
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        app2.dialog().file().set_title("Folder for the clips").blocking_pick_folder()
+    })
+    .await
+    .ok()
+    .flatten();
+    let Some(dir) = picked.and_then(|p| p.into_path().ok()) else {
+        return json!({"success": false});
+    };
+    let cancel = app.state::<AppState>().render_cancel.clone();
+    cancel.store(false, Ordering::Relaxed);
+    let app2 = app.clone();
+    let rep = tauri::async_runtime::spawn_blocking(move || {
+        let progress = |i: usize, n: usize, name: &str| {
+            set_status(&app2, &format!("Rendering clip {} of {n} · {name} · Cancel stops it", i + 1), "loading")
+        };
+        remux::render(&jobs, kind, &dir, &progress, &cancel)
+    })
+    .await;
+    let Ok(rep) = rep else {
+        return json!({"success": false, "error": "render stopped unexpectedly"});
+    };
+    for (name, e) in &rep.failed {
+        log::warn!("render {name}: {e}");
+    }
+    json!({
+        "success": rep.failed.is_empty() && !rep.cancelled,
+        "written": rep.written.len(),
+        "failed": rep.failed.iter().map(|(n, e)| format!("{n}: {e}")).collect::<Vec<_>>(),
+        "cancelled": rep.cancelled,
+    })
+}
+
+#[tauri::command]
+fn cancel_render(st: State<AppState>) {
+    st.render_cancel.store(true, Ordering::Relaxed);
+}
+
 /// Debug builds only: SYNCUP_TEST_FILES="a.mxf;b.wav" loads files and syncs on
 /// startup, for automated end-to-end checks.
 #[cfg(debug_assertions)]
@@ -563,6 +616,7 @@ fn main() {
             generation: Mutex::new(0),
             cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
             jobs: Mutex::new(tx),
+            render_cancel: Arc::new(AtomicBool::new(false)),
         })
         .setup(move |app| {
             start_loaders(app.handle().clone(), rx);
@@ -608,7 +662,9 @@ fn main() {
             undo,
             redo,
             focus_window,
-            export_timeline
+            export_timeline,
+            render_clips,
+            cancel_render
         ])
         .run(tauri::generate_context!())
         .expect("error while running ShotSynq");

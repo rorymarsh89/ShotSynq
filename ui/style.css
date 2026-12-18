@@ -725,6 +725,10 @@ html, body { font-size: 14px; background: #121316; }
 .editor-card:hover { background: rgba(255,255,255,0.06); }
 .editor-card.selected { border-color: #4f8ef7; background: rgba(79,142,247,0.12); color: #fff; }
 .editor-card:focus-visible { outline: 2px solid rgba(79,142,247,0.6); outline-offset: 1px; }
+.editor-card-wide { width: 100%; }
+.editor-card-wide + .editor-card-wide { margin-top: -2px; }
+.opt-row.disabled { opacity: 0.4; cursor: default; }
+.opt-row.disabled input { cursor: default; }
 .ec-name { font-size: 13.5px; font-weight: 600; }
 .ec-file { font-size: 11px; color: rgba(255,255,255,0.45); letter-spacing: 0.04em; }
 .opt-row { display: flex; gap: 10px; align-items: flex-start; padding: 6px 2px; cursor: pointer; user-select: none; }

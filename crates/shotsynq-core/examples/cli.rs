@@ -1,7 +1,8 @@
 //! ShotSynq CLI: cargo run --example cli -- tracks.json [--export resolve|premiere|fcpxml out.xml]
+//!   [--render out_dir [--strip] [--wav]]  (camera clips with the recorder audio laid in)
 //! tracks.json: [{"name": "Camera 1", "paths": ["a.mxf", ...]}, ...]
 use std::sync::atomic::AtomicBool;
-use shotsynq_core::{engine, export, media, model::Track};
+use shotsynq_core::{engine, export, media, model::Track, remux};
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -19,7 +20,7 @@ fn main() {
         });
         clips.sort_by(|a, b| shotsynq_core::model::natural_cmp(&a.name, &b.name));
         let first = &clips[0];
-        let mut tr = Track::new(t["name"].as_str().unwrap().into(), first.fingerprint.clone(), first.is_video, "#4f8ef7".into());
+        let mut tr = Track::new(t["name"].as_str().unwrap().into(), first.fingerprint.clone(), first.is_video, shotsynq_core::model::TRACK_COLORS[tracks.len() % 10].into());
         tr.clips = clips;
         tracks.push(tr);
     }
@@ -47,5 +48,10 @@ fn main() {
     if args.len() >= 4 && args[2] == "--export" {
         let fmt = match args[3].as_str() { "fcpxml" => export::Format::Fcpxml, "premiere" => export::Format::Premiere, _ => export::Format::Resolve };
         export::export(&tracks, fmt, &args[4], export::ExportOptions::default()).unwrap();
+    }
+    if args.len() >= 4 && args[2] == "--render" {
+        let jobs = remux::plan(&tracks, args.get(4).is_some_and(|a| a == "--strip"));
+        let rep = remux::render(&jobs, if args.iter().any(|a| a == "--wav") { remux::Kind::Wav } else { remux::Kind::Mov }, std::path::Path::new(&args[3]), &|i, n, name| eprintln!("rendering {}/{n} {name}", i + 1), &AtomicBool::new(false));
+        eprintln!("{rep:?}");
     }
 }

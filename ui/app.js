@@ -263,14 +263,14 @@ const app = {
     document.getElementById('btn-undo').disabled   = !s.buttons.undo;
     document.getElementById('btn-redo').disabled   = !s.buttons.redo;
     document.getElementById('btn-sync').disabled   = !s.buttons.sync;
-    document.getElementById('btn-export').disabled      = !s.buttons.export;
-    if (!s.buttons.export) this._closeExport();
+    document.getElementById('btn-export').disabled      = !s.buttons.export || this._rendering;
+    if (!s.buttons.export || this._rendering) this._closeExport();
     // One bright button: the next step
     const syncNext = s.buttons.sync && (!s.timeline.synced || s.timeline.new > 0);
     document.getElementById('btn-sync').classList.toggle('next', syncNext);
     document.getElementById('btn-export').classList.toggle('next', s.buttons.export && !syncNext);
     document.getElementById('btn-sync').innerHTML = s.timeline.synced ? '&#x21BB; Re-sync' : '&#x21BB; Synchronise';
-    document.getElementById('btn-cancel').style.display = s.buttons.cancel ? 'inline-flex' : 'none';
+    document.getElementById('btn-cancel').style.display = s.buttons.cancel || this._rendering ? 'inline-flex' : 'none';
     document.getElementById('btn-clear').style.display  = s.buttons.clear  ? 'block'       : 'none';
 
     // Status bar
@@ -1533,6 +1533,8 @@ const app = {
       undo:                 ()           => { app._selection = []; app._selected = null; return inv('undo'); },
       redo:                 ()           => { app._selection = []; app._selected = null; return inv('redo'); },
       export:               (fmt, o)     => inv('export_timeline', { fmt, ...o }),
+      render_clips:         (strip, wav) => inv('render_clips', { stripCameraAudio: strip, wav }),
+      cancel_render:        ()           => inv('cancel_render'),
       remove_unsynced:      ()           => inv('remove_unsynced'),
       move_clips:           (moves)      => inv('move_clips', { moves }),
       open_clip:            (ti, ci, reveal) => inv('open_clip', { trackIndex: ti, clipIndex: ci, reveal }),
@@ -1542,7 +1544,7 @@ const app = {
 
   addFiles()    { const a = this._api(); if (a) a.add_files(); },
   runSync()     { const a = this._api(); if (a) a.run_sync(); },
-  cancelSync()  { const a = this._api(); if (a) a.cancel_sync(); },
+  cancelSync()  { const a = this._api(); if (a) { if (this._rendering) a.cancel_render(); else a.cancel_sync(); } },
   clearAll()    { this._selected = null; this._selection = []; this._userZoomed = false; const a = this._api(); if (a) a.clear_all(); },
 
   removeTrack(index) { const a = this._api(); if (a) a.remove_track(index); },
@@ -1881,6 +1883,7 @@ const app = {
     document.getElementById('opt-strip-audio').checked   = p.strip;
     document.getElementById('opt-drop-unsynced').checked = p.drop;
     document.getElementById('export-go').disabled = !p.fmt;
+    this._showExportMode(p.fmt);
     document.getElementById('export-dialog').style.display = 'flex';
     const sel = document.querySelector('.editor-card.selected') || document.querySelector('.editor-card');
     sel.focus();
@@ -1898,6 +1901,18 @@ const app = {
     this._setExportOption('fmt', fmt);
     document.querySelectorAll('.editor-card').forEach(b => b.classList.toggle('selected', b.dataset.fmt === fmt));
     document.getElementById('export-go').disabled = false;
+    this._showExportMode(fmt);
+  },
+
+  // Rendering clips: the unsynced option doesn't apply, nor camera audio for WAVs
+  _showExportMode(fmt) {
+    const clips = fmt === 'clips' || fmt === 'wav';
+    document.getElementById('opt-drop-row').classList.toggle('disabled', clips);
+    document.getElementById('opt-drop-unsynced').disabled = clips;
+    document.getElementById('opt-strip-row').classList.toggle('disabled', fmt === 'wav');
+    document.getElementById('opt-strip-audio').disabled = fmt === 'wav';
+    document.getElementById('export-go').innerHTML =
+      fmt === 'wav' ? '&#x2191; Render audio' : clips ? '&#x2191; Render clips' : '&#x2191; Export';
   },
 
   _setExportOption(key, value) {
@@ -1913,6 +1928,7 @@ const app = {
     const p = prefs.get();
     if (!p.fmt) return;
     this._closeExport();
+    if (p.fmt === 'clips' || p.fmt === 'wav') return this._renderClips(a, p.strip, p.fmt === 'wav');
     const result = await a.export(p.fmt, { stripCameraAudio: p.strip, dropUnsynced: p.drop });
     if (!result) return;
     if (result.success) {
@@ -1920,6 +1936,21 @@ const app = {
     } else if (result.error) {
       this.setStatus('Export failed: ' + result.error, 'error');
     }
+  },
+
+  // Camera clips with the recorder audio laid in, into a folder the user picks
+  async _renderClips(a, strip, wav) {
+    this._rendering = true;
+    this._render();
+    let r;
+    try { r = await a.render_clips(strip, wav); } finally { this._rendering = false; this._render(); }
+    if (!r) return;
+    const n = r.written || 0;
+    const clips = wav ? `${n} WAV${n === 1 ? '' : 's'}` : `${n} clip${n === 1 ? '' : 's'}`;
+    if (r.error) this.setStatus('Render failed: ' + r.error, 'error');
+    else if (r.cancelled) this.setStatus(`Render stopped · ${clips} written`, 'default');
+    else if (r.failed && r.failed.length) this.setStatus(`Rendered ${clips} · ${r.failed.length} failed: ${r.failed[0]}`, 'error');
+    else if (r.success) this.setStatus(wav ? `Rendered ${clips} of recorder audio` : `Rendered ${clips} with recorder audio`, 'success');
   },
 
   // ── Helpers ───────────────────────────────────────────────────────────────
