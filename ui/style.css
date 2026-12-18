@@ -1125,3 +1125,13 @@ canvas.clip-wave.wave-in { animation: wave-in 400ms ease-out; }
 .channel-row.removed .channel-wave { opacity: 0.2; }
 .track-meta .meta-channels { cursor: pointer; }
 .track-meta .meta-channels:hover { color: #fff; }
+
+/* ── Clip render progress ───────────────────────────────────────────────────── */
+.render-modal { width: 440px; }
+.render-bar { height: 8px; border-radius: 4px; background: rgba(255,255,255,0.08); overflow: hidden; }
+.render-fill { height: 100%; width: 0; background: #4f8ef7; border-radius: 4px; transition: width 0.25s linear; }
+.render-modal.done .render-fill { background: #4fcf8a; }
+.render-modal.failed .render-fill { background: #f7c94f; }
+.render-line { display: flex; justify-content: space-between; font-size: 13px; color: #ddd; }
+.render-pct { font-variant-numeric: tabular-nums; font-weight: 600; color: #fff; }
+.render-name { font-size: 12px; color: rgba(255,255,255,0.5); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-height: 16px; }

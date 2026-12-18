@@ -24,6 +24,8 @@ struct AppState {
     jobs: Mutex<Sender<Job>>,
     /// Set to stop a clip render in progress.
     render_cancel: Arc<AtomicBool>,
+    /// Folder the last clip render wrote to ("Open folder").
+    render_dir: Mutex<Option<std::path::PathBuf>>,
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
@@ -555,10 +557,19 @@ async fn render_clips(app: AppHandle, strip_camera_audio: bool, wav: bool) -> Va
     };
     let cancel = app.state::<AppState>().render_cancel.clone();
     cancel.store(false, Ordering::Relaxed);
+    *app.state::<AppState>().render_dir.lock().unwrap() = Some(dir.clone());
     let app2 = app.clone();
+    let _ = app.emit("render_progress", json!({"index": 0, "total": jobs.len(), "name": jobs[0].name, "fraction": 0.0}));
     let rep = tauri::async_runtime::spawn_blocking(move || {
-        let progress = |i: usize, n: usize, name: &str| {
-            set_status(&app2, &format!("Rendering clip {} of {n} · {name} · Cancel stops it", i + 1), "loading")
+        // At most a few updates a second
+        let last = Mutex::new((usize::MAX, std::time::Instant::now()));
+        let progress = |i: usize, n: usize, name: &str, f: f64| {
+            let mut l = last.lock().unwrap();
+            if l.0 == i && l.1.elapsed().as_millis() < 200 {
+                return;
+            }
+            *l = (i, std::time::Instant::now());
+            let _ = app2.emit("render_progress", json!({"index": i, "total": n, "name": name, "fraction": f}));
         };
         remux::render(&jobs, kind, &dir, &progress, &cancel)
     })
@@ -580,6 +591,16 @@ async fn render_clips(app: AppHandle, strip_camera_audio: bool, wav: bool) -> Va
 #[tauri::command]
 fn cancel_render(st: State<AppState>) {
     st.render_cancel.store(true, Ordering::Relaxed);
+}
+
+/// Open the folder the last render wrote to.
+#[tauri::command]
+fn open_render_folder(app: AppHandle, st: State<AppState>) {
+    let Some(dir) = st.render_dir.lock().unwrap().clone() else { return };
+    let program = if cfg!(windows) { "explorer.exe" } else if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+    if let Err(e) = std::process::Command::new(program).arg(&dir).spawn() {
+        set_status(&app, &format!("Couldn't open the folder: {e}"), "error");
+    }
 }
 
 /// Debug builds only: SYNCUP_TEST_FILES="a.mxf;b.wav" loads files and syncs on
@@ -623,6 +644,7 @@ fn main() {
             cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
             jobs: Mutex::new(tx),
             render_cancel: Arc::new(AtomicBool::new(false)),
+            render_dir: Mutex::new(None),
         })
         .setup(move |app| {
             start_loaders(app.handle().clone(), rx);
@@ -671,7 +693,8 @@ fn main() {
             focus_window,
             export_timeline,
             render_clips,
-            cancel_render
+            cancel_render,
+            open_render_folder
         ])
         .run(tauri::generate_context!())
         .expect("error while running ShotSynq");

@@ -1617,6 +1617,7 @@ const app = {
       export:               (fmt, o)     => inv('export_timeline', { fmt, ...o }),
       render_clips:         (strip, wav) => inv('render_clips', { stripCameraAudio: strip, wav }),
       cancel_render:        ()           => inv('cancel_render'),
+      open_render_folder:   ()           => inv('open_render_folder'),
       remove_unsynced:      ()           => inv('remove_unsynced'),
       move_clips:           (moves)      => inv('move_clips', { moves }),
       open_clip:            (ti, ci, reveal) => inv('open_clip', { trackIndex: ti, clipIndex: ci, reveal }),
@@ -2029,16 +2030,60 @@ const app = {
   // Camera clips with the recorder audio laid in, into a folder the user picks
   async _renderClips(a, strip, wav) {
     this._rendering = true;
+    this._renderWav = wav;
     this._render();
     let r;
     try { r = await a.render_clips(strip, wav); } finally { this._rendering = false; this._render(); }
-    if (!r) return;
+    if (!r) { this._hideRenderPanel(); return; }
     const n = r.written || 0;
     const clips = wav ? `${n} WAV${n === 1 ? '' : 's'}` : `${n} clip${n === 1 ? '' : 's'}`;
-    if (r.error) this.setStatus('Render failed: ' + r.error, 'error');
-    else if (r.cancelled) this.setStatus(`Render stopped · ${clips} written`, 'default');
-    else if (r.failed && r.failed.length) this.setStatus(`Rendered ${clips} · ${r.failed.length} failed: ${r.failed[0]}`, 'error');
-    else if (r.success) this.setStatus(wav ? `Rendered ${clips} of recorder audio` : `Rendered ${clips} with recorder audio`, 'success');
+    let msg = null, kind = 'default';
+    if (r.error) { msg = 'Render failed: ' + r.error; kind = 'error'; }
+    else if (r.cancelled) msg = `Render stopped · ${clips} written`;
+    else if (r.failed && r.failed.length) { msg = `Rendered ${clips} · ${r.failed.length} failed: ${r.failed[0]}`; kind = 'error'; }
+    else if (r.success) { msg = wav ? `Rendered ${clips} of recorder audio` : `Rendered ${clips} with recorder audio`; kind = 'success'; }
+    if (msg) this.setStatus(msg, kind);
+    // Folder picker closed: nothing ran, so no panel
+    if (!this._renderPanelOpen) return;
+    const failed = (r.failed && r.failed.length) || 0;
+    const panel = document.querySelector('.render-modal');
+    panel.classList.toggle('done', !!r.success);
+    panel.classList.toggle('failed', !r.success && (failed > 0 || !!r.error));
+    document.getElementById('render-title').textContent = r.success ? 'Done' : r.cancelled ? 'Stopped' : 'Finished with problems';
+    if (r.success) { document.getElementById('render-fill').style.width = '100%'; document.getElementById('render-pct').textContent = '100%'; }
+    document.getElementById('render-what').textContent = `${clips} written` + (failed ? ` · ${failed} failed` : '');
+    document.getElementById('render-name').textContent = failed ? r.failed[0] : (r.error || '');
+    document.getElementById('render-cancel').style.display = 'none';
+    document.getElementById('render-close').style.display = '';
+    document.getElementById('render-open').style.display = n > 0 ? '' : 'none';
+  },
+
+  // Progress from the app while clips render
+  _renderProgress(p) {
+    if (!this._rendering) return;
+    const panel = document.getElementById('render-panel');
+    if (!this._renderPanelOpen) {
+      this._renderPanelOpen = true;
+      const m = panel.querySelector('.render-modal');
+      m.classList.remove('done', 'failed');
+      document.getElementById('render-title').textContent = this._renderWav ? 'Rendering recorder audio' : 'Rendering clips';
+      document.getElementById('render-cancel').style.display = '';
+      document.getElementById('render-cancel').disabled = false;
+      document.getElementById('render-close').style.display = 'none';
+      document.getElementById('render-open').style.display = 'none';
+      panel.style.display = 'flex';
+    }
+    const pct = Math.min(100, Math.floor(((p.index + (p.fraction || 0)) / Math.max(1, p.total)) * 100));
+    document.getElementById('render-fill').style.width = pct + '%';
+    document.getElementById('render-pct').textContent = pct + '%';
+    document.getElementById('render-what').textContent = `Rendering clip ${p.index + 1} of ${p.total}`;
+    document.getElementById('render-name').textContent = p.name;
+    this.setStatus(`Rendering clip ${p.index + 1} of ${p.total} · ${pct}%`, 'loading');
+  },
+
+  _hideRenderPanel() {
+    this._renderPanelOpen = false;
+    document.getElementById('render-panel').style.display = 'none';
   },
 
   // ── Helpers ───────────────────────────────────────────────────────────────
@@ -2134,6 +2179,16 @@ document.querySelectorAll('.editor-card').forEach(b =>
 document.getElementById('opt-strip-audio').addEventListener('change',   e => app._setExportOption('strip', e.target.checked));
 document.getElementById('opt-drop-unsynced').addEventListener('change', e => app._setExportOption('drop', e.target.checked));
 document.getElementById('export-cancel').addEventListener('click', () => app._closeExport());
+document.getElementById('render-cancel').addEventListener('click', e => {
+  e.currentTarget.disabled = true;
+  document.getElementById('render-what').textContent = 'Stopping…';
+  const a = app._api(); if (a) a.cancel_render();
+});
+document.getElementById('render-close').addEventListener('click', () => app._hideRenderPanel());
+document.getElementById('render-open').addEventListener('click', () => {
+  const a = app._api(); if (a) a.open_render_folder();
+  app._hideRenderPanel();
+});
 document.getElementById('export-go').addEventListener('click', () => app.doExport());
 // Click outside the dialog closes it
 document.getElementById('export-dialog').addEventListener('mousedown', e => {
@@ -2165,7 +2220,7 @@ document.getElementById('ctx-menu').addEventListener('click', e => {
 document.addEventListener('mousedown', e => {
   if (!e.target.closest('#ctx-menu')) app._hideMenu();
 });
-document.addEventListener('keydown', e => { if (e.key === 'Escape') app._hideMenu(); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape') { app._hideMenu(); if (!app._rendering) app._hideRenderPanel(); } });
 // Any click or key skips the post-sync reveal
 document.addEventListener('mousedown', () => app._finishAnim(), true);
 document.addEventListener('keydown',   () => app._finishAnim(), true);
@@ -2183,6 +2238,7 @@ document.addEventListener('contextmenu', e => {
   const prefsReady = prefs.load();  // don't miss state events while this loads
   await T.event.listen('state',  e => app.update(e.payload));
   await T.event.listen('status', e => app.setStatus(e.payload.text, e.payload.type));
+  await T.event.listen('render_progress', e => app._renderProgress(e.payload));
   await T.event.listen('tauri://drag-enter', () => document.body.classList.add('drag-active'));
   await T.event.listen('tauri://drag-leave', () => document.body.classList.remove('drag-active'));
   const focusWindow = () => { if (!document.hasFocus()) T.core.invoke('focus_window').catch(() => {}); };

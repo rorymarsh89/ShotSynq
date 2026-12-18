@@ -288,17 +288,19 @@ pub struct Report {
     pub cancelled: bool,
 }
 
-/// Render every job into `dir`. `progress(done, total, name)` is called
-/// before each clip. Never overwrites: existing names get " (2)".
-pub fn render(jobs: &[Job], kind: Kind, dir: &Path, progress: &dyn Fn(usize, usize, &str), cancel: &AtomicBool) -> Report {
+/// Render every job into `dir`. `progress(index, total, name, fraction)` is
+/// called as each clip goes, `fraction` being how far through that clip
+/// (0..1). Never overwrites: existing names get " (2)".
+pub fn render(jobs: &[Job], kind: Kind, dir: &Path, progress: &dyn Fn(usize, usize, &str, f64), cancel: &AtomicBool) -> Report {
     let mut rep = Report::default();
     for (i, job) in jobs.iter().enumerate() {
         if cancel.load(Ordering::Relaxed) {
             rep.cancelled = true;
             break;
         }
-        progress(i, jobs.len(), &job.name);
-        match render_one(job, kind, dir, cancel) {
+        progress(i, jobs.len(), &job.name, 0.0);
+        let clip_progress = |f: f64| progress(i, jobs.len(), &job.name, f);
+        match render_one(job, kind, dir, cancel, &clip_progress) {
             Ok(Some(p)) => rep.written.push(p),
             Ok(None) => {
                 rep.cancelled = true;
@@ -310,7 +312,7 @@ pub fn render(jobs: &[Job], kind: Kind, dir: &Path, progress: &dyn Fn(usize, usi
     rep
 }
 
-fn render_one(job: &Job, kind: Kind, dir: &Path, cancel: &AtomicBool) -> Result<Option<String>, String> {
+fn render_one(job: &Job, kind: Kind, dir: &Path, cancel: &AtomicBool, progress: &dyn Fn(f64)) -> Result<Option<String>, String> {
     let info = media::probe(&job.source)?;
     let streams: Vec<&serde_json::Value> = info["streams"].as_array().into_iter().flatten().collect();
     let video = streams.iter().find(|s| s["codec_type"] == "video").copied();
@@ -340,8 +342,9 @@ fn render_one(job: &Job, kind: Kind, dir: &Path, cancel: &AtomicBool) -> Result<
     let cam_channels: Vec<u32> = cam_audio.iter().map(|s| s["channels"].as_u64().unwrap_or(1) as u32).collect();
     let args = ffmpeg_args(job, kind, &part.to_string_lossy(), lead, &cam_channels, &channels);
     let mut child = media::command("ffmpeg")
+        .args(["-progress", "pipe:1", "-nostats"])
         .args(&args)
-        .stdout(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("Could not run ffmpeg: {e}"))?;
@@ -354,7 +357,23 @@ fn render_one(job: &Job, kind: Kind, dir: &Path, cancel: &AtomicBool) -> Result<
         }
         s
     });
+    // How far FFmpeg has got (µs of output written), from its progress lines
+    let done_us = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let out_reader = child.stdout.take().map(|stdout| {
+        let done_us = done_us.clone();
+        std::thread::spawn(move || {
+            use std::io::BufRead;
+            for line in std::io::BufReader::new(stdout).lines().map_while(Result::ok) {
+                if let Some(v) = line.strip_prefix("out_time_us=").and_then(|v| v.trim().parse::<u64>().ok()) {
+                    done_us.store(v, Ordering::Relaxed);
+                }
+            }
+        })
+    });
     let status = loop {
+        if job.duration > 0.0 {
+            progress((done_us.load(Ordering::Relaxed) as f64 / 1e6 / job.duration).clamp(0.0, 1.0));
+        }
         if cancel.load(Ordering::Relaxed) {
             let _ = child.kill();
             let _ = child.wait();
@@ -368,6 +387,9 @@ fn render_one(job: &Job, kind: Kind, dir: &Path, cancel: &AtomicBool) -> Result<
         }
     };
     let err = err_reader.join().unwrap_or_default();
+    if let Some(r) = out_reader {
+        let _ = r.join();
+    }
     if !status.success() {
         let _ = std::fs::remove_file(&part);
         let msg = err.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("ffmpeg failed").trim().to_string();
@@ -482,6 +504,15 @@ mod tests {
             let ch: u64 = info["streams"].as_array().unwrap().iter().filter(|s| s["codec_type"] == "audio").map(|s| s["channels"].as_u64().unwrap()).sum();
             assert_eq!(ch, 3, "recorder + two camera channels");
         }
+        // A real render reports how far through the clip it is
+        let tracks = vec![track("Cam", true, vec![clip(&dir.join("m4.mov").to_string_lossy(), 0.0, 2.0, true)]), track("Zoom", false, vec![clip(&rec, 0.0, 2.0, false)])];
+        let seen = std::sync::Mutex::new(vec![]);
+        let out = dir.join("render");
+        let _ = std::fs::remove_dir_all(&out);
+        std::fs::create_dir_all(&out).unwrap();
+        let rep = render(&plan(&tracks, false), Kind::Mov, &out, &|_, _, _, f| seen.lock().unwrap().push(f), &AtomicBool::new(false));
+        assert_eq!(rep.written.len(), 1, "{:?}", rep.failed);
+        assert!(seen.lock().unwrap().iter().any(|&f| f > 0.5), "{:?}", seen.lock().unwrap());
     }
 
     #[test]
