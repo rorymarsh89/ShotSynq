@@ -342,7 +342,7 @@ pub fn build_fcp7_xml(tracks: &[Track], project_name: &str, id: IdGen, strip: &H
             continue;
         }
         let n = t.clips.iter().map(|c| channels(c).len()).max().unwrap_or(1);
-        for ch in 0..n {
+        for ch in (0..n).filter(|&ch| t.keeps_channel(ch)) {
             layout.push((ti, ch));
         }
     }
@@ -472,7 +472,7 @@ pub fn build_fcp7_xml(tracks: &[Track], project_name: &str, id: IdGen, strip: &H
             st.text("trackindex", "1");
             link(vi, "video", vtn, ci, vtn, &seq_v[p]);
             if keep_audio(c) {
-                for (ch, a_id) in seq_a[p].iter().enumerate() {
+                for (ch, a_id) in seq_a[p].iter().enumerate().filter(|&(ch, _)| t.keeps_channel(ch)) {
                     link(vi, "audio", audio_idx(ti, ch), a_ci.get(&(p, ch)).copied().unwrap_or(ci), vtn, a_id);
                 }
             }
@@ -518,7 +518,7 @@ pub fn build_fcp7_xml(tracks: &[Track], project_name: &str, id: IdGen, strip: &H
             if c.is_video {
                 link(ai, "video", vtn, v_ci.get(p).copied().unwrap_or(ci), vtn, &seq_v[p]);
             }
-            for (k, other) in seq_a[p].iter().enumerate() {
+            for (k, other) in seq_a[p].iter().enumerate().filter(|&(k, _)| t.keeps_channel(k)) {
                 link(ai, "audio", audio_idx(ti, k), a_ci.get(&(p, k)).copied().unwrap_or(ci), vtn, other);
             }
         }
@@ -620,11 +620,19 @@ pub fn build_fcpxml(tracks: &[Track], project_name: &str, id: IdGen, strip: &Has
                 .attr("duration", secs(c.duration))
                 .attr("start", "0s")
                 .attr("audioRole", fcpxml_audio_role(t));
-            if c.is_video && strip.contains(&c.path) {
+            let n = c.num_audio_channels as usize;
+            let all_removed = n > 0 && (0..n).all(|ch| !t.keeps_channel(ch));
+            if c.is_video && (strip.contains(&c.path) || all_removed) {
                 el = el.attr("srcEnable", "video");
             }
             let ce = gap.add(el);
             ce.text("note", &t.display_name);
+            if !all_removed && !(c.is_video && strip.contains(&c.path)) {
+                // Channels the user removed stay in the clip, switched off
+                for ch in (0..n).filter(|&ch| !t.keeps_channel(ch)) {
+                    ce.add(El::new("audio-channel-source").attr("srcCh", (ch + 1).to_string()).attr("enabled", "0"));
+                }
+            }
         }
     }
     Some(format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n{}", root.serialize()))
@@ -674,7 +682,51 @@ pub fn export(tracks: &[Track], fmt: Format, path: &str, opts: ExportOptions) ->
 
 #[cfg(test)]
 mod tests {
-    use super::make_url;
+    use super::*;
+    use crate::model::{Clip, Track};
+
+    fn four_channel_cam(removed: Vec<u32>) -> Vec<Track> {
+        let c = Clip { path: "/s/C70_1.MXF".into(), name: "C70_1.MXF".into(), duration: 10.0, frame_rate: Some(25.0), is_video: true, num_audio_channels: 4, synced: true, width: 1920, height: 1080, timecode: "00:00:00:00".into(), ..Default::default() };
+        let mut t = Track::new("Camera 1".into(), String::new(), true, String::new());
+        t.clips = vec![c];
+        t.removed_channels = removed;
+        vec![t]
+    }
+
+    fn count(s: &str, pat: &str) -> usize {
+        s.matches(pat).count()
+    }
+
+    #[test]
+    fn fcp7_leaves_removed_channels_out_of_the_sequence() {
+        let mut n = 0;
+        let mut ids = || { n += 1; format!("id{n}") };
+        let all = build_fcp7_xml(&four_channel_cam(vec![]), "P", &mut ids, &HashSet::new()).unwrap();
+        let mut n = 0;
+        let mut ids = || { n += 1; format!("id{n}") };
+        let two = build_fcp7_xml(&four_channel_cam(vec![2, 3]), "P", &mut ids, &HashSet::new()).unwrap();
+        let seq = |x: &str| x[x.find("<sequence").unwrap()..].to_string();
+        // Sequence clip items: the video plus one per audio channel kept
+        assert_eq!(count(&seq(&all), "<clipitem"), 5);
+        assert_eq!(count(&seq(&two), "<clipitem"), 3);
+        // No link points at a removed channel's clip item
+        assert_eq!(count(&seq(&two), "<link>"), count(&seq(&all), "<link>") * 9 / 25);
+        // Bins keep the full media
+        let bins = |x: &str| x[..x.find("<sequence").unwrap()].to_string();
+        assert_eq!(count(&bins(&all), "<clipitem"), count(&bins(&two), "<clipitem"));
+    }
+
+    #[test]
+    fn fcpxml_switches_removed_channels_off() {
+        let mut n = 0;
+        let mut ids = || { n += 1; format!("id{n}") };
+        let x = build_fcpxml(&four_channel_cam(vec![1]), "P", &mut ids, &HashSet::new()).unwrap();
+        assert!(x.contains(r#"<audio-channel-source srcCh="2" enabled="0" />"#), "{x}");
+        let mut n = 0;
+        let mut ids = || { n += 1; format!("id{n}") };
+        let x = build_fcpxml(&four_channel_cam(vec![0, 1, 2, 3]), "P", &mut ids, &HashSet::new()).unwrap();
+        assert!(x.contains(r#"srcEnable="video""#) && !x.contains("audio-channel-source"));
+    }
 
     #[cfg(unix)]
     #[test]

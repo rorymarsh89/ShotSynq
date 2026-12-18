@@ -65,6 +65,10 @@ pub struct Clip {
     pub audio_loaded: bool,
     pub load_error: Option<String>,
     pub waveform: Vec<f32>,
+    /// One waveform per embedded audio channel (all streams, in order), all
+    /// on one scale so an empty channel looks empty. Only for files with more
+    /// than one channel.
+    pub channel_waveforms: Vec<Vec<f32>>,
     #[serde(skip)]
     pub features: Option<Arc<Features>>,
     pub offset: f64,
@@ -87,6 +91,9 @@ pub struct Track {
     pub auto_name: bool,
     /// Made by the user with "New lane": kept even when empty.
     pub user_lane: bool,
+    /// Embedded audio channels (0-based, across all streams) the user removed:
+    /// left out of every export.
+    pub removed_channels: Vec<u32>,
 }
 
 impl Track {
@@ -102,7 +109,18 @@ impl Track {
             id: 0,
             auto_name: true,
             user_lane: false,
+            removed_channels: vec![],
         }
+    }
+
+    /// Channel `ch` (0-based) of this lane's clips goes into exports.
+    pub fn keeps_channel(&self, ch: usize) -> bool {
+        !self.removed_channels.contains(&(ch as u32))
+    }
+
+    /// Most embedded audio channels of any clip on the lane.
+    pub fn max_channels(&self) -> u32 {
+        self.clips.iter().map(|c| c.num_audio_channels).max().unwrap_or(0)
     }
 
     /// "Canon EOS C70 · 16 clips" or, without a known model, "4K · 25 fps · 16 clips".

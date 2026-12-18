@@ -15,7 +15,7 @@ fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
     let mut s = Session::new();
     let (b, paths) = s.begin_batch(a.clone());
-    for p in &paths { let mut c = media::load_metadata(p).unwrap(); s.add_clip(b, c.clone()); media::load_audio(&mut c).unwrap(); s.set_audio(p, c.waveform, c.features, c.audio_note, None); }
+    for p in &paths { let mut c = media::load_metadata(p).unwrap(); s.add_clip(b, c.clone()); media::load_audio(&mut c).unwrap(); s.set_audio(p, c.waveform, c.channel_waveforms, c.features, c.audio_note, None); }
     sync(&mut s);
     show(&s, "first sync");
     let (ti, ci) = s.tracks.iter().enumerate().find_map(|(ti, t)| t.clips.iter().position(|c| !c.synced).map(|ci| (ti, ci))).unwrap();

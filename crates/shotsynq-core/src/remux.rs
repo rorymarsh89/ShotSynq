@@ -63,6 +63,8 @@ pub struct Job {
     pub frame_rate: Option<f64>,
     pub recorders: Vec<AudioOut>,
     pub keep_camera_audio: bool,
+    /// Camera audio channels (0-based, across streams) the user removed.
+    pub removed_camera_channels: Vec<u32>,
 }
 
 /// Which camera clips get rendered and with what. Only synced camera clips
@@ -71,7 +73,7 @@ pub struct Job {
 pub fn plan(tracks: &[Track], strip: bool) -> Vec<Job> {
     let stripped = if strip { scratch_to_strip(tracks) } else { Default::default() };
     let mut jobs = vec![];
-    for cam in tracks.iter().filter(|t| t.is_video).flat_map(|t| &t.clips) {
+    for (cam_track, cam) in tracks.iter().filter(|t| t.is_video).flat_map(|t| t.clips.iter().map(move |c| (t, c))) {
         if !cam.synced || cam.excluded || cam.duration <= 0.0 {
             continue;
         }
@@ -115,6 +117,7 @@ pub fn plan(tracks: &[Track], strip: bool) -> Vec<Job> {
             frame_rate: cam.frame_rate,
             recorders,
             keep_camera_audio: !stripped.contains(&cam.path),
+            removed_camera_channels: cam_track.removed_channels.clone(),
         });
     }
     jobs
@@ -152,9 +155,10 @@ fn secs(v: f64) -> String {
 /// FFmpeg arguments (after the program name) to render `job` into `out`.
 /// `lead`: how far the camera's audio starts after its video (s), so the
 /// recorder lines up with the picture as the sync heard it.
-/// `channels`: channel count of each recorder file's first audio stream
-/// (needed to merge them into one WAV; unused for MOV).
-pub fn ffmpeg_args(job: &Job, kind: Kind, out: &str, lead: f64, camera_audio_streams: usize, channels: &HashMap<String, u32>) -> Vec<String> {
+/// `camera_streams`: channel count of each of the camera clip's audio
+/// streams (MOV only). `channels`: channel count of each recorder file's
+/// first audio stream (needed to merge them into one WAV; unused for MOV).
+pub fn ffmpeg_args(job: &Job, kind: Kind, out: &str, lead: f64, camera_streams: &[u32], channels: &HashMap<String, u32>) -> Vec<String> {
     let mut a: Vec<String> = ["-v", "error", "-nostdin", "-y", "-i", &job.source].iter().map(|s| s.to_string()).collect();
     // One input per recorder file
     let mut files: Vec<&str> = vec![];
@@ -218,14 +222,31 @@ pub fn ffmpeg_args(job: &Job, kind: Kind, out: &str, lead: f64, camera_audio_str
         a.extend(["-t".into(), dur, "-f".into(), "wav".into(), out.into()]);
         return a;
     }
+    // Camera audio: whole streams where every channel is kept, only the kept
+    // channels where some were removed, nothing where all were
+    let mut cam_maps: Vec<String> = vec![];
+    if job.keep_camera_audio {
+        let mut first = 0u32;
+        for (si, &n) in camera_streams.iter().enumerate() {
+            let kept: Vec<u32> = (0..n).filter(|k| !job.removed_camera_channels.contains(&(first + k))).collect();
+            first += n;
+            if kept.len() == n as usize {
+                cam_maps.push(format!("0:a:{si}"));
+            } else if !kept.is_empty() {
+                let pan: String = kept.iter().enumerate().map(|(o, k)| format!("|c{o}=c{k}")).collect();
+                graph.push(format!("[0:a:{si}]pan={}c{pan}[cam{si}]", kept.len()));
+                cam_maps.push(format!("[cam{si}]"));
+            }
+        }
+    }
     a.extend(["-filter_complex".into(), graph.join(";")]);
     a.extend(["-map".into(), "0:v:0".into()]);
     for ri in 0..job.recorders.len() {
         a.extend(["-map".into(), format!("[r{ri}]")]);
     }
-    let cam = if job.keep_camera_audio { camera_audio_streams } else { 0 };
-    for ci in 0..cam {
-        a.extend(["-map".into(), format!("0:a:{ci}")]);
+    let cam = cam_maps.len();
+    for m in cam_maps {
+        a.extend(["-map".into(), m]);
     }
     a.extend(["-map_metadata".into(), "0".into(), "-c:v".into(), "copy".into()]);
     a.extend(["-c:a".into(), "pcm_s24le".into(), "-ar".into(), SAMPLE_RATE.to_string()]);
@@ -316,7 +337,8 @@ fn render_one(job: &Job, kind: Kind, dir: &Path, cancel: &AtomicBool) -> Result<
             }
         }
     }
-    let args = ffmpeg_args(job, kind, &part.to_string_lossy(), lead, cam_audio.len(), &channels);
+    let cam_channels: Vec<u32> = cam_audio.iter().map(|s| s["channels"].as_u64().unwrap_or(1) as u32).collect();
+    let args = ffmpeg_args(job, kind, &part.to_string_lossy(), lead, &cam_channels, &channels);
     let mut child = media::command("ffmpeg")
         .args(&args)
         .stdout(Stdio::null())
@@ -410,6 +432,56 @@ mod tests {
         z.synced = false;
         let tracks = vec![track("Cam", true, vec![clip("c.mov", 0.0, 10.0, true)]), track("Zoom", false, vec![z])];
         assert!(plan(&tracks, false).is_empty());
+    }
+
+    #[test]
+    fn removed_camera_channels_left_out() {
+        let mut cam = track("Cam", true, vec![clip("c.mxf", 0.0, 10.0, true)]);
+        cam.removed_channels = vec![2, 3];
+        let tracks = vec![cam, track("Zoom", false, vec![clip("z.wav", 0.0, 10.0, false)])];
+        let j = &plan(&tracks, false)[0];
+        assert_eq!(j.removed_camera_channels, vec![2, 3]);
+        // C70 MXF: four mono streams; channels 3 and 4 go
+        let a = ffmpeg_args(j, Kind::Mov, "o.mov", 0.0, &[1, 1, 1, 1], &HashMap::new());
+        let maps: Vec<&str> = a.windows(2).filter(|w| w[0] == "-map").map(|w| w[1].as_str()).collect();
+        assert_eq!(maps, ["0:v:0", "[r0]", "0:a:0", "0:a:1"]);
+        // One 4-channel stream: keep channels 1 and 2 through pan
+        let a = ffmpeg_args(j, Kind::Mov, "o.mov", 0.0, &[4], &HashMap::new());
+        let graph = &a[a.iter().position(|x| x == "-filter_complex").unwrap() + 1];
+        assert!(graph.ends_with("[0:a:0]pan=2c|c0=c0|c1=c1[cam0]"), "{graph}");
+        assert!(a.contains(&"[cam0]".to_string()));
+    }
+
+    /// Needs ffmpeg on PATH: renders both camera layouts for real.
+    #[test]
+    #[ignore]
+    fn ffmpeg_accepts_removed_channel_args() {
+        let dir = std::env::temp_dir().join("shotsynq_remux_ch");
+        std::fs::create_dir_all(&dir).unwrap();
+        let run = |args: &[String]| media::command("ffmpeg").args(args).status().unwrap().success();
+        let src = |name: &str, extra: &[&str]| {
+            let p = dir.join(name);
+            let mut a: Vec<String> = ["-v", "error", "-y", "-f", "lavfi", "-i", "color=s=160x120:d=2", "-f", "lavfi", "-i", "sine=d=2"]
+                .iter().map(|s| s.to_string()).collect();
+            a.extend(extra.iter().map(|s| s.to_string()));
+            a.push(p.to_string_lossy().into_owned());
+            assert!(run(&a));
+            p.to_string_lossy().into_owned()
+        };
+        let mono4 = src("m4.mov", &["-filter_complex", "[1:a]asplit=4[a][b][c][d]", "-map", "0:v", "-map", "[a]", "-map", "[b]", "-map", "[c]", "-map", "[d]", "-c:v", "mpeg4", "-c:a", "pcm_s16le", "-t", "2"]);
+        let quad = src("q4.mov", &["-filter_complex", "[1:a]pan=4c|c0=c0|c1=c0|c2=c0|c3=c0[a]", "-map", "0:v", "-map", "[a]", "-c:v", "mpeg4", "-c:a", "pcm_s16le", "-t", "2"]);
+        let rec = src("r.wav", &["-map", "1:a", "-t", "2"]);
+        for (cam, layout) in [(mono4, vec![1u32, 1, 1, 1]), (quad, vec![4])] {
+            let mut ct = track("Cam", true, vec![clip(&cam, 0.0, 2.0, true)]);
+            ct.removed_channels = vec![2, 3];
+            let tracks = vec![ct, track("Zoom", false, vec![clip(&rec, 0.0, 2.0, false)])];
+            let job = &plan(&tracks, false)[0];
+            let out = dir.join("out.mov").to_string_lossy().into_owned();
+            assert!(run(&ffmpeg_args(job, Kind::Mov, &out, 0.0, &layout, &HashMap::new())));
+            let info = media::probe(&out).unwrap();
+            let ch: u64 = info["streams"].as_array().unwrap().iter().filter(|s| s["codec_type"] == "audio").map(|s| s["channels"].as_u64().unwrap()).sum();
+            assert_eq!(ch, 3, "recorder + two camera channels");
+        }
     }
 
     #[test]

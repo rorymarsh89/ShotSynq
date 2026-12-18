@@ -190,6 +190,7 @@ impl Session {
         &mut self,
         path: &str,
         waveform: Vec<f32>,
+        channel_waveforms: Vec<Vec<f32>>,
         features: Option<Arc<Features>>,
         audio_note: Option<String>,
         error: Option<String>,
@@ -197,6 +198,7 @@ impl Session {
         for c in self.tracks.iter_mut().flat_map(|t| t.clips.iter_mut()) {
             if c.path == path {
                 c.waveform = waveform;
+                c.channel_waveforms = channel_waveforms;
                 c.features = features;
                 c.audio_note = audio_note;
                 c.load_error = error;
@@ -694,6 +696,23 @@ impl Session {
 
     }
 
+    /// Leave embedded audio channel `ch` (0-based) of lane `ti` out of
+    /// exports, or put it back.
+    pub fn set_channel_removed(&mut self, ti: usize, ch: u32, removed: bool) {
+        let Some(t) = self.tracks.get(ti) else { return };
+        if t.removed_channels.contains(&ch) == removed {
+            return;
+        }
+        self.checkpoint();
+        let r = &mut self.tracks[ti].removed_channels;
+        if removed {
+            r.push(ch);
+            r.sort_unstable();
+        } else {
+            r.retain(|&c| c != ch);
+        }
+    }
+
     pub fn delete_clip(&mut self, ti: usize, ci: usize) {
         if self.tracks.get(ti).is_some_and(|t| ci < t.clips.len()) {
             self.checkpoint();
@@ -909,6 +928,7 @@ impl Session {
                             "status": self.clip_status(c),
                             "confidence": c.confidence,
                             "waveform": c.waveform,
+                            "channel_waveforms": c.channel_waveforms,
                             "frame_rate": c.frame_rate,
                             "width": c.width,
                             "height": c.height,
@@ -929,10 +949,13 @@ impl Session {
                     .collect();
                 json!({
                     "index": i,
+                    "id": t.id,
                     "display_name": t.display_name,
                     "color": t.color,
                     "is_video": t.is_video,
                     "user_lane": t.user_lane,
+                    "channels": t.max_channels(),
+                    "removed_channels": t.removed_channels,
                     "meta": t.meta_lines(),
                     "clips": clips,
                 })
@@ -1159,6 +1182,23 @@ mod tests {
         // c2 (30-80) onto Lane 1, which now holds c1 (0-50)
         let err = s.move_to_lane(&[(0, 0)], 2).unwrap_err();
         assert!(err.contains("overlap"), "{err}");
+    }
+
+    #[test]
+    fn removing_a_channel_undoes() {
+        let mut s = Session::new();
+        let mut t = Track::new("Camera 1".into(), String::new(), true, String::new());
+        t.clips.push(Clip { num_audio_channels: 4, ..Default::default() });
+        s.tracks.push(t);
+        s.set_channel_removed(0, 3, true);
+        s.set_channel_removed(0, 2, true);
+        s.set_channel_removed(0, 2, true); // no change, no undo step
+        assert_eq!(s.tracks[0].removed_channels, vec![2, 3]);
+        assert_eq!(s.state()["tracks"][0]["channels"], 4);
+        s.undo();
+        assert_eq!(s.tracks[0].removed_channels, vec![3]);
+        s.set_channel_removed(0, 3, false);
+        assert!(s.tracks[0].removed_channels.is_empty());
     }
 
     #[test]

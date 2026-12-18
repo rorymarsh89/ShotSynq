@@ -149,7 +149,7 @@ fn start_loaders(app: AppHandle, rx: Receiver<Job>) {
             if !current() {
                 continue;
             }
-            st.session.lock().unwrap().set_audio(&job.path, loaded.waveform, loaded.features, loaded.audio_note, err.clone());
+            st.session.lock().unwrap().set_audio(&job.path, loaded.waveform, loaded.channel_waveforms, loaded.features, loaded.audio_note, err.clone());
             push_state(&app);
             if let Some(e) = err {
                 set_status(&app, &format!("Couldn't read audio from {}: {e}", loaded.name), "error");
@@ -260,6 +260,12 @@ fn remove_track(app: AppHandle, st: State<AppState>, index: usize) {
 #[tauri::command]
 fn rename_track(st: State<AppState>, index: usize, name: String) {
     st.session.lock().unwrap().rename_track(index, name);
+}
+
+#[tauri::command]
+fn set_channel_removed(app: AppHandle, st: State<AppState>, track_index: usize, channel: u32, removed: bool) {
+    st.session.lock().unwrap().set_channel_removed(track_index, channel, removed);
+    push_state(&app);
 }
 
 #[tauri::command]
@@ -642,6 +648,7 @@ fn main() {
             cancel_sync,
             remove_track,
             rename_track,
+            set_channel_removed,
             delete_clip,
             clear_all,
             remove_unsynced,

@@ -1096,3 +1096,30 @@ canvas.clip-wave.wave-in { animation: wave-in 400ms ease-out; }
 
 /* Track info: one line each, long camera names cut short */
 .track-meta > div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* ── Embedded audio channels (camera lanes) ─────────────────────────────────── */
+.track-expand {
+  background: none; border: none; color: rgba(255,255,255,0.55); cursor: pointer;
+  font-size: 12px; width: 16px; height: 16px; line-height: 16px; padding: 0; margin: 0 -4px 0 0;
+  border-radius: 3px; flex-shrink: 0; transition: transform 0.12s ease;
+}
+.track-expand:hover { color: #fff; background: rgba(255,255,255,0.08); }
+.track-expand.open { transform: rotate(90deg); color: #fff; }
+.channel-label {
+  height: 34px; display: flex; align-items: center; justify-content: space-between;
+  padding: 0 12px 0 48px; font-size: 12px; color: rgba(255,255,255,0.75);
+  border-bottom: 0.5px solid rgba(255,255,255,0.05); background: rgba(255,255,255,0.015);
+}
+.channel-label.removed .channel-name { color: rgba(255,255,255,0.35); }
+.channel-toggle {
+  background: none; border: none; color: rgba(255,255,255,0.45); cursor: pointer;
+  font-size: 12px; padding: 3px 5px; border-radius: 3px; line-height: 1;
+}
+.channel-toggle:hover { color: #fff; background: rgba(255,255,255,0.08); }
+.channel-label:not(.removed) .channel-toggle:hover { color: #f75f5f; background: rgba(247,95,95,0.1); }
+.channel-row {
+  position: relative; height: 34px; min-width: 100%;
+  border-bottom: 0.5px solid rgba(255,255,255,0.05); background: rgba(255,255,255,0.015);
+}
+.channel-wave { position: absolute; top: 4px; height: 26px; border-radius: 4px; }
+.channel-row.removed .channel-wave { opacity: 0.2; }
