@@ -2,6 +2,7 @@
 
 pub mod engine;
 pub mod export;
+pub mod fps;
 pub mod media;
 pub mod model;
 pub mod session;

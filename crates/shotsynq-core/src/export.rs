@@ -1,7 +1,14 @@
 //! Timeline export: FCP7 XML (Resolve / Premiere) and FCPXML. Port of exporter.py.
-//! FCP7 output matches Python's ElementTree (indent with two spaces) byte for
-//! byte, apart from the random IDs. FCPXML uses asset-clip/media-rep (valid 1.10).
+//! FCP7 output is serialised like Python's ElementTree (indent with two
+//! spaces). FCPXML uses asset-clip/media-rep (valid 1.10).
+//!
+//! Mixed frame rates: the timeline runs at one rate (`ExportOptions::fps`, or
+//! the rate most of the footage was shot at). Each file keeps its own rate,
+//! with its own duration and timecode in its own frames, so the editor
+//! conforms it (slow motion stays slow motion, 59.94 plays at real speed in a
+//! 29.97 timeline). Positions on the timeline are in timeline frames.
 
+use crate::fps::{self, Rate};
 use crate::model::{natural_cmp, Clip, Track};
 use std::collections::HashSet;
 
@@ -97,29 +104,38 @@ pub fn random_id() -> String {
     uuid::Uuid::new_v4().to_string().to_uppercase()
 }
 
-fn sequence_fps(tracks: &[Track]) -> f64 {
-    tracks.iter().flat_map(|t| &t.clips).find_map(|c| c.frame_rate.filter(|&f| f != 0.0)).unwrap_or(25.0)
+/// A file's own rate. Audio files have none: they take the timeline's.
+fn clip_rate(c: &Clip, seq: Rate) -> Rate {
+    c.frame_rate.filter(|_| c.is_video).filter(|&f| f > 1.0).map(Rate::of).unwrap_or(seq)
 }
 
-fn timebase_ntsc(fps: f64) -> (i64, bool) {
-    let tb = fps.round_ties_even() as i64;
-    (tb, (fps - tb as f64).abs() > 0.001)
+fn rate_el(parent: &mut El, r: Rate) {
+    let e = parent.sub("rate");
+    e.text("timebase", r.timebase.to_string());
+    e.text("ntsc", tf(r.ntsc));
 }
 
-fn fcpxml_fraction(fps: f64) -> (i64, i64) {
-    if (fps - 23.976).abs() < 0.01 {
-        (24000, 1001)
-    } else if (fps - 29.97).abs() < 0.01 {
-        (30000, 1001)
-    } else if (fps - 59.94).abs() < 0.01 {
-        (60000, 1001)
-    } else {
-        (fps.round_ties_even() as i64, 1)
+/// FCPXML format name, for the common sizes and rates; others go without
+/// one and FCP reads the size and frame duration.
+fn fcpxml_format_name(w: u32, h: u32, r: Rate) -> Option<String> {
+    let size = match (w, h) {
+        (1920, 1080) => "1080p".to_string(),
+        (1280, 720) => "720p".to_string(),
+        (3840, 2160) | (4096, 2160) => format!("{w}x{h}p"),
+        _ => return None,
+    };
+    let rate = match (r.timebase, r.ntsc) {
+        (24, true) => "2398",
+        (30, true) => "2997",
+        (60, true) => "5994",
+        (24 | 25 | 30 | 50 | 60, false) => "",
+        _ => return None,
+    };
+    let rate = if rate.is_empty() { r.timebase.to_string() } else { rate.to_string() };
+    if size == "720p" && r.timebase < 50 {
+        return None;
     }
-}
-
-fn frames(seconds: f64, fps: f64) -> i64 {
-    (seconds * fps).round_ties_even() as i64
+    Some(format!("FFVideoFormat{size}{rate}"))
 }
 
 fn tf(b: bool) -> &'static str {
@@ -161,14 +177,13 @@ fn channels(c: &Clip) -> Vec<Ch> {
         .collect()
 }
 
-fn file_element(file_id: &str, c: &Clip, fps: f64) -> El {
-    let (tb, ntsc) = timebase_ntsc(fps);
+/// The source file, at its own frame rate.
+fn file_element(file_id: &str, c: &Clip, seq: Rate) -> El {
+    let r = clip_rate(c, seq);
     let mut f = El::new("file").attr("id", file_id);
     f.text("name", &c.name);
-    let rate = f.sub("rate");
-    rate.text("ntsc", tf(ntsc));
-    rate.text("timebase", tb.to_string());
-    let dur = frames(c.duration, fps);
+    rate_el(&mut f, r);
+    let dur = r.frames(c.duration);
     f.text("duration", dur.to_string());
     let media = f.sub("media");
     if c.is_video {
@@ -191,8 +206,11 @@ fn file_element(file_id: &str, c: &Clip, fps: f64) -> El {
         ac.text("sourcechannel", ch.source.to_string());
     }
     let tc = f.sub("timecode");
+    rate_el(tc, r);
     tc.text("string", &c.timecode);
-    tc.text("displayformat", "NDF");
+    let (frame, drop) = fps::timecode_frames(&c.timecode, r).unwrap_or((0, false));
+    tc.text("frame", frame.to_string());
+    tc.text("displayformat", if drop { "DF" } else { "NDF" });
     f.text("pathurl", make_url(&c.path));
     f
 }
@@ -292,14 +310,13 @@ pub fn scratch_to_strip(tracks: &[Track]) -> HashSet<String> {
 
 /// `strip`: camera clips (by path) whose scratch audio is left out of the
 /// sequence. Bins always keep full media.
-pub fn build_fcp7_xml(tracks: &[Track], project_name: &str, id: IdGen, strip: &HashSet<String>) -> Option<String> {
+/// `seq`: the timeline's frame rate (see `fps::timeline_rate`).
+pub fn build_fcp7_xml(tracks: &[Track], project_name: &str, id: IdGen, strip: &HashSet<String>, seq: Rate) -> Option<String> {
     let all: Vec<&Clip> = tracks.iter().flat_map(|t| &t.clips).collect();
     if all.is_empty() {
         return None;
     }
     let total = all.iter().map(|c| c.offset + c.duration).fold(f64::NEG_INFINITY, f64::max);
-    let fps = sequence_fps(tracks);
-    let (tb, ntsc) = timebase_ntsc(fps);
 
     use std::collections::HashMap;
     let mut file_ids: HashMap<&str, String> = HashMap::new();
@@ -364,13 +381,12 @@ pub fn build_fcp7_xml(tracks: &[Track], project_name: &str, id: IdGen, strip: &H
             let mid = master_ids[c.path.as_str()].clone();
             let fid = file_ids[c.path.as_str()].clone();
             let chs = channels(c);
-            let dur = frames(c.duration, fps);
+            // Master clips are in the file's own frames
+            let cr = clip_rate(c, seq);
             let master = bc.add(El::new("clip").attr("id", mid.clone()));
             master.text("name", &c.name);
-            master.text("duration", dur.to_string());
-            let rate = master.sub("rate");
-            rate.text("ntsc", tf(ntsc));
-            rate.text("timebase", tb.to_string());
+            master.text("duration", cr.frames(c.duration).to_string());
+            rate_el(master, cr);
             master.text("masterclipid", mid.clone());
             master.text("ismasterclip", "TRUE");
             let media = master.sub("media");
@@ -381,7 +397,7 @@ pub fn build_fcp7_xml(tracks: &[Track], project_name: &str, id: IdGen, strip: &H
                 let vt = video.sub("track");
                 let vi = vt.add(El::new("clipitem").attr("id", v_item.clone()));
                 vi.text("masterclipid", mid.clone());
-                vi.add(file_element(&fid, c, fps));
+                vi.add(file_element(&fid, c, seq));
                 for (j, a) in a_items.iter().enumerate() {
                     link(vi, "audio", j + 1, 1, 1, a);
                 }
@@ -393,7 +409,7 @@ pub fn build_fcp7_xml(tracks: &[Track], project_name: &str, id: IdGen, strip: &H
                 let at = audio.sub("track");
                 let ai = at.add(El::new("clipitem").attr("id", a_id.clone()));
                 ai.text("masterclipid", mid.clone());
-                ai.add(file_element(&fid, c, fps));
+                ai.add(file_element(&fid, c, seq));
                 if c.is_video {
                     link(ai, "video", 1, 1, 1, &v_item);
                 }
@@ -407,13 +423,12 @@ pub fn build_fcp7_xml(tracks: &[Track], project_name: &str, id: IdGen, strip: &H
     }
 
     // Sequence
+    let seq_rate = seq;
     let seq_id = id();
     let seq = children.add(El::new("sequence").attr("id", seq_id.clone()));
     seq.text("name", "Synced Sequence");
-    seq.text("duration", frames(total, fps).to_string());
-    let r = seq.sub("rate");
-    r.text("ntsc", tf(ntsc));
-    r.text("timebase", tb.to_string());
+    seq.text("duration", seq_rate.frames(total).to_string());
+    rate_el(seq, seq_rate);
     let marker = seq.sub("marker");
     marker.text("name", "shotsynq 000");
     marker.text("in", "0");
@@ -430,16 +445,19 @@ pub fn build_fcp7_xml(tracks: &[Track], project_name: &str, id: IdGen, strip: &H
         for (ci, c) in by_offset(t).into_iter().enumerate() {
             let ci = ci + 1;
             let p = c.path.as_str();
-            let dur = frames(c.duration, fps);
+            // Timeline frames; the file's own rate is on its file element
+            let dur = seq_rate.frames(c.duration);
+            let start = seq_rate.frames(c.offset);
             let vi = vt.add(El::new("clipitem").attr("id", seq_v[p].clone()));
             vi.text("name", &c.name);
             vi.text("duration", dur.to_string());
+            rate_el(vi, seq_rate);
             vi.text("in", "0");
             vi.text("out", dur.to_string());
-            vi.text("start", frames(c.offset, fps).to_string());
-            vi.text("end", frames(c.offset + c.duration, fps).to_string());
+            vi.text("start", start.to_string());
+            vi.text("end", (start + dur).to_string());
             vi.text("masterclipid", master_ids[p].clone());
-            vi.add(file_element(&file_ids[p], c, fps));
+            vi.add(file_element(&file_ids[p], c, seq_rate));
             let st = vi.sub("sourcetrack");
             st.text("mediatype", "video");
             st.text("trackindex", "1");
@@ -453,16 +471,18 @@ pub fn build_fcp7_xml(tracks: &[Track], project_name: &str, id: IdGen, strip: &H
         vt.text("enabled", "TRUE");
         vt.text("locked", "FALSE");
     }
-    let first_video = all.iter().find(|c| c.is_video);
+    // Frame size from a camera shooting at the timeline's rate
+    let first_video = all
+        .iter()
+        .find(|c| c.is_video && clip_rate(c, seq_rate) == seq_rate)
+        .or_else(|| all.iter().find(|c| c.is_video));
     let fmt = svideo.sub("format");
     let sc = fmt.sub("samplecharacteristics");
     sc.text("width", first_video.map(|c| c.width).unwrap_or(1920).to_string());
     sc.text("height", first_video.map(|c| c.height).unwrap_or(1080).to_string());
     sc.text("anamorphic", "FALSE");
     sc.text("pixelaspectratio", "square");
-    let fr = sc.sub("rate");
-    fr.text("ntsc", tf(ntsc));
-    fr.text("timebase", tb.to_string());
+    rate_el(sc, seq_rate);
 
     for &(ti, ch) in &layout {
         let t = &tracks[ti];
@@ -474,16 +494,18 @@ pub fn build_fcp7_xml(tracks: &[Track], project_name: &str, id: IdGen, strip: &H
             }
             let p = c.path.as_str();
             let ci = a_ci[&(p, ch)];
-            let dur = frames(c.duration, fps);
+            let dur = seq_rate.frames(c.duration);
+            let start = seq_rate.frames(c.offset);
             let ai = at.add(El::new("clipitem").attr("id", seq_a[p][ch].clone()));
             ai.text("name", &c.name);
             ai.text("duration", dur.to_string());
+            rate_el(ai, seq_rate);
             ai.text("in", "0");
             ai.text("out", dur.to_string());
-            ai.text("start", frames(c.offset, fps).to_string());
-            ai.text("end", frames(c.offset + c.duration, fps).to_string());
+            ai.text("start", start.to_string());
+            ai.text("end", (start + dur).to_string());
             ai.text("masterclipid", master_ids[p].clone());
-            ai.add(file_element(&file_ids[p], c, fps));
+            ai.add(file_element(&file_ids[p], c, seq_rate));
             let st = ai.sub("sourcetrack");
             st.text("mediatype", "audio");
             st.text("trackindex", (ch + 1).to_string());
@@ -516,42 +538,55 @@ pub fn build_fcp7_xml(tracks: &[Track], project_name: &str, id: IdGen, strip: &H
 
 // ── FCPXML ───────────────────────────────────────────────────────────────────
 
-pub fn build_fcpxml(tracks: &[Track], project_name: &str, id: IdGen, strip: &HashSet<String>) -> Option<String> {
+pub fn build_fcpxml(tracks: &[Track], project_name: &str, id: IdGen, strip: &HashSet<String>, seq: Rate) -> Option<String> {
     let all: Vec<&Clip> = tracks.iter().flat_map(|t| &t.clips).collect();
     if all.is_empty() {
         return None;
     }
     let total = all.iter().map(|c| c.offset + c.duration).fold(f64::NEG_INFINITY, f64::max);
-    let fps = sequence_fps(tracks);
-    let (num, den) = fcpxml_fraction(fps);
-    let secs = |s: f64| -> String {
-        let f = (s * (num as f64 / den as f64)).round_ties_even() as i64;
-        format!("{}/{}s", f * den, num)
+    // Times at a rate, in whole frames: "1001/30000s" style
+    let at = |r: Rate, s: f64| -> String {
+        let (num, den) = r.fraction();
+        format!("{}/{}s", r.frames(s) * den, num)
     };
+    let secs = |s: f64| at(seq, s);
     let mut root = El::new("fcpxml").attr("version", "1.10");
     let res = root.sub("resources");
-    let fv = all.iter().find(|c| c.is_video);
-    res.add(
-        El::new("format")
-            .attr("id", "r0")
-            .attr("name", format!("FFVideoFormat1080p{}", fps.round_ties_even() as i64))
-            .attr("frameDuration", format!("{den}/{num}s"))
-            .attr("width", fv.map(|c| c.width).unwrap_or(1920).to_string())
-            .attr("height", fv.map(|c| c.height).unwrap_or(1080).to_string()),
-    );
+    // One format per frame size and rate: the timeline's first (r0), then
+    // each camera's own, so FCP conforms clips shot at other rates
+    let mut formats: Vec<(u32, u32, Rate)> = vec![];
+    let fv = all
+        .iter()
+        .find(|c| c.is_video && clip_rate(c, seq) == seq)
+        .or_else(|| all.iter().find(|c| c.is_video));
+    formats.push((fv.map(|c| c.width).unwrap_or(1920), fv.map(|c| c.height).unwrap_or(1080), seq));
+    for c in all.iter().filter(|c| c.is_video) {
+        let k = (c.width, c.height, clip_rate(c, seq));
+        if !formats.contains(&k) {
+            formats.push(k);
+        }
+    }
+    for (i, &(w, h, r)) in formats.iter().enumerate() {
+        let (num, den) = r.fraction();
+        let mut f = El::new("format").attr("id", format!("r{i}"));
+        if let Some(name) = fcpxml_format_name(w, h, r) {
+            f = f.attr("name", name);
+        }
+        res.add(f.attr("frameDuration", format!("{den}/{num}s")).attr("width", w.to_string()).attr("height", h.to_string()));
+    }
     let mut asset_ids: std::collections::HashMap<&str, String> = std::collections::HashMap::new();
     for c in &all {
         if !asset_ids.contains_key(c.path.as_str()) {
             let aid = id();
-            let asset = res.add(
-                El::new("asset")
-                    .attr("id", aid.clone())
-                    .attr("name", c.name.clone())
-                    .attr("start", "0s")
-                    .attr("duration", secs(c.duration))
-                    .attr("hasVideo", if c.is_video { "1" } else { "0" })
-                    .attr("hasAudio", "1"),
-            );
+            let mut el = El::new("asset").attr("id", aid.clone()).attr("name", c.name.clone()).attr("start", "0s");
+            if c.is_video {
+                let r = clip_rate(c, seq);
+                let fi = formats.iter().position(|&k| k == (c.width, c.height, r)).unwrap_or(0);
+                el = el.attr("duration", at(r, c.duration)).attr("hasVideo", "1").attr("format", format!("r{fi}"));
+            } else {
+                el = el.attr("duration", secs(c.duration)).attr("hasVideo", "0");
+            }
+            let asset = res.add(el.attr("hasAudio", "1"));
             asset.add(El::new("media-rep").attr("kind", "original-media").attr("src", make_url(&c.path)));
             asset_ids.insert(&c.path, aid);
         }
@@ -614,6 +649,8 @@ pub struct ExportOptions {
     pub strip_camera_audio: bool,
     /// Leave unsynced clips out instead of placing them at the end.
     pub drop_unsynced: bool,
+    /// Timeline frame rate; None = the rate most of the footage was shot at.
+    pub fps: Option<f64>,
 }
 
 /// Prepare a copy of the tracks for export according to the options.
@@ -634,10 +671,11 @@ pub fn prepare(tracks: &[Track], opts: ExportOptions) -> Vec<Track> {
 pub fn export(tracks: &[Track], fmt: Format, path: &str, opts: ExportOptions) -> Result<(), String> {
     let t = prepare(tracks, opts);
     let strip = if opts.strip_camera_audio { scratch_to_strip(&t) } else { HashSet::new() };
+    let seq = opts.fps.filter(|&f| f > 1.0).map(Rate::of).unwrap_or_else(|| fps::timeline_rate(&t));
     let mut ids = random_id;
     let xml = match fmt {
-        Format::Resolve | Format::Premiere => build_fcp7_xml(&t, "ShotSynq Project", &mut ids, &strip),
-        Format::Fcpxml => build_fcpxml(&t, "ShotSynq Project", &mut ids, &strip),
+        Format::Resolve | Format::Premiere => build_fcp7_xml(&t, "ShotSynq Project", &mut ids, &strip, seq),
+        Format::Fcpxml => build_fcpxml(&t, "ShotSynq Project", &mut ids, &strip, seq),
     }
     .ok_or("Nothing to export")?;
     std::fs::write(path, xml).map_err(|e| format!("Could not write {path}: {e}"))
@@ -645,7 +683,113 @@ pub fn export(tracks: &[Track], fmt: Format, path: &str, opts: ExportOptions) ->
 
 #[cfg(test)]
 mod tests {
-    use super::make_url;
+    use super::*;
+
+    fn clip(name: &str, fps: Option<f64>, dur: f64, offset: f64, tc: &str) -> Clip {
+        Clip {
+            path: format!("/media/{name}"),
+            name: name.into(),
+            duration: dur,
+            frame_rate: fps,
+            timecode: tc.into(),
+            is_video: fps.is_some(),
+            width: 1920,
+            height: 1080,
+            num_audio_channels: 2,
+            offset,
+            synced: true,
+            ..Default::default()
+        }
+    }
+
+    fn mixed() -> Vec<Track> {
+        let mut a = Track::new("A cam".into(), String::new(), true, String::new());
+        a.clips = vec![clip("a.mov", Some(25.0), 10.0, 0.0, "10:00:00:00"), clip("a2.mov", Some(25.0), 10.0, 12.0, "10:00:12:00")];
+        let mut b = Track::new("Slow mo".into(), String::new(), true, String::new());
+        b.clips = vec![clip("b.mov", Some(50.0), 4.0, 2.0, "00:00:00:00")];
+        let mut c = Track::new("Phone".into(), String::new(), true, String::new());
+        c.clips = vec![clip("c.mov", Some(119.88), 3.0, 1.0, "00:59:59;28")];
+        let mut r = Track::new("Recorder".into(), String::new(), false, String::new());
+        r.clips = vec![clip("r.wav", None, 20.0, 0.0, "00:00:00:00")];
+        vec![a, b, c, r]
+    }
+
+    fn ids() -> impl FnMut() -> String {
+        let mut n = 0;
+        move || {
+            n += 1;
+            format!("ID{n:04}")
+        }
+    }
+
+    /// The <file> element for `name` (first one written).
+    fn file_el<'a>(xml: &'a str, name: &str) -> &'a str {
+        xml.match_indices("<file ")
+            .map(|(i, _)| &xml[i..i + xml[i..].find("</file>").unwrap()])
+            .find(|f| f.contains(&format!("<name>{name}</name>")))
+            .unwrap()
+    }
+
+    #[test]
+    fn fcp7_mixed_rates() {
+        let t = mixed();
+        let seq = fps::timeline_rate(&t);
+        assert_eq!(seq, Rate::of(25.0));
+        let xml = build_fcp7_xml(&t, "P", &mut ids(), &HashSet::new(), seq).unwrap();
+        // Each file at its own rate and length in its own frames
+        let b = file_el(&xml, "b.mov");
+        assert!(b.contains("<timebase>50</timebase>\n") && b.contains("<duration>200</duration>"), "{b}");
+        let c = file_el(&xml, "c.mov");
+        assert!(c.contains("<timebase>120</timebase>\n") && c.contains("<ntsc>TRUE</ntsc>"), "{c}");
+        assert!(c.contains("<duration>360</duration>") && c.contains("<displayformat>DF</displayformat>"), "{c}");
+        let a = file_el(&xml, "a.mov");
+        assert!(a.contains("<frame>900000</frame>") && a.contains("<displayformat>NDF</displayformat>"), "{a}");
+        // Audio files take the timeline's rate
+        assert!(file_el(&xml, "r.wav").contains("<timebase>25</timebase>"));
+        // On the timeline: 25 fps frames
+        let seq_part = &xml[xml.find("<sequence").unwrap()..];
+        assert!(seq_part.contains("<timebase>25</timebase>"));
+        let bi = &seq_part[seq_part.find("<name>b.mov</name>").unwrap()..];
+        assert!(bi.contains("<duration>100</duration>") && bi.contains("<start>50</start>") && bi.contains("<end>150</end>"), "{bi}");
+    }
+
+    #[test]
+    fn fcp7_ntsc_timeline() {
+        let t = mixed();
+        let xml = build_fcp7_xml(&t, "P", &mut ids(), &HashSet::new(), Rate::of(119.88)).unwrap();
+        let seq_part = &xml[xml.find("<sequence").unwrap()..];
+        // 4 s at 119.88 = 479.52 -> 480 frames; starts at 2 s = 240 frames
+        let bi = &seq_part[seq_part.find("<name>b.mov</name>").unwrap()..];
+        assert!(bi.contains("<duration>480</duration>") && bi.contains("<start>240</start>"), "{bi}");
+        assert!(seq_part[..200].contains("<ntsc>TRUE</ntsc>"));
+    }
+
+    #[test]
+    fn fcpxml_mixed_rates() {
+        let t = mixed();
+        let xml = build_fcpxml(&t, "P", &mut ids(), &HashSet::new(), fps::timeline_rate(&t)).unwrap();
+        assert!(xml.contains(r#"<format id="r0" name="FFVideoFormat1080p25" frameDuration="1/25s""#), "{xml}");
+        assert!(xml.contains(r#"<format id="r1" name="FFVideoFormat1080p50" frameDuration="1/50s""#), "{xml}");
+        // 119.88 has no stock name: size and frame duration only
+        assert!(xml.contains(r#"<format id="r2" frameDuration="1001/120000s""#), "{xml}");
+        // Assets in their own frames, pointing at their own format
+        assert!(xml.contains(r#"name="b.mov" start="0s" duration="200/50s" hasVideo="1" format="r1""#), "{xml}");
+        assert!(xml.contains(r#"name="c.mov" start="0s" duration="360360/120000s" hasVideo="1" format="r2""#), "{xml}");
+        // Timeline positions in timeline frames
+        assert!(xml.contains(r#"name="b.mov" ref="ID0003" lane="2" offset="50/25s" duration="100/25s""#), "{xml}");
+    }
+
+    #[test]
+    fn export_uses_chosen_rate() {
+        let dir = std::env::temp_dir().join(format!("shotsynq-fps-{}", std::process::id()));
+        let path = dir.with_extension("xml");
+        let opts = ExportOptions { fps: Some(50.0), ..Default::default() };
+        export(&mixed(), Format::Resolve, path.to_str().unwrap(), opts).unwrap();
+        let xml = std::fs::read_to_string(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        let seq_part = &xml[xml.find("<sequence").unwrap()..];
+        assert!(seq_part[..300].contains("<timebase>50</timebase>"), "{}", &seq_part[..300]);
+    }
 
     #[cfg(unix)]
     #[test]

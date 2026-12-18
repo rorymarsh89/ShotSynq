@@ -23,5 +23,5 @@ fn main() {
             println!("    {:24} offset={:8.3} synced={} conf={:.2}", c.name, c.offset, c.synced, c.confidence);
         }
     }
-    export::export(&s.tracks, export::Format::Resolve, &a[1], export::ExportOptions { strip_camera_audio: true, drop_unsynced: false }).unwrap();
+    export::export(&s.tracks, export::Format::Resolve, &a[1], export::ExportOptions { strip_camera_audio: true, drop_unsynced: false, fps: None }).unwrap();
 }
