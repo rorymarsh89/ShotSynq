@@ -47,6 +47,7 @@ const app = {
   _selection:    [],    // every selected clip, as "track|clip" keys (Shift/Ctrl+click adds)
   _pps:          100,   // pixels per second
   _userZoomed:   false, // true once user has manually zoomed
+  _exportFps:    null,  // timeline frame rate picked in the export dialog (null = most footage)
 
   // ── State update (pushed from Rust) ──────────────────────────────────────
 
@@ -1881,9 +1882,32 @@ const app = {
     document.getElementById('opt-strip-audio').checked   = p.strip;
     document.getElementById('opt-drop-unsynced').checked = p.drop;
     document.getElementById('export-go').disabled = !p.fmt;
+    this._fillExportFps();
     document.getElementById('export-dialog').style.display = 'flex';
     const sel = document.querySelector('.editor-card.selected') || document.querySelector('.editor-card');
     sel.focus();
+  },
+
+  // Clips shot at different rates: pick the timeline's. Each clip keeps its
+  // own rate in the export and the editor conforms it. Hidden when all match.
+  _fillExportFps() {
+    const rates = (this._state && this._state.timeline.rates) || [];
+    const block = document.getElementById('export-fps-block');
+    block.style.display = rates.length > 1 ? '' : 'none';
+    if (rates.length < 2) { this._exportFps = null; return; }
+    const sel = document.getElementById('opt-fps');
+    // Keep the user's pick while it is still one of the rates in use
+    if (!rates.some(r => r.fps === this._exportFps)) this._exportFps = null;
+    sel.innerHTML = '';
+    rates.forEach((r, i) => {
+      const o = document.createElement('option');
+      o.value = String(r.fps);
+      o.textContent = `${r.label} fps · ${r.clips} clip${r.clips === 1 ? '' : 's'}` + (i === 0 ? ' (most footage)' : '');
+      sel.appendChild(o);
+    });
+    sel.value = String(this._exportFps ?? rates[0].fps);
+    document.getElementById('opt-fps-help').textContent =
+      'Your clips use ' + rates.map(r => r.label).join(', ') + ' fps. Each clip keeps its own rate; your editor conforms the rest to this one.';
   },
 
   _closeExport() {
@@ -1913,7 +1937,7 @@ const app = {
     const p = prefs.get();
     if (!p.fmt) return;
     this._closeExport();
-    const result = await a.export(p.fmt, { stripCameraAudio: p.strip, dropUnsynced: p.drop });
+    const result = await a.export(p.fmt, { stripCameraAudio: p.strip, dropUnsynced: p.drop, fps: this._exportFps ?? null });
     if (!result) return;
     if (result.success) {
       this.setStatus('Exported: ' + result.path, 'success');
@@ -2014,6 +2038,7 @@ document.querySelectorAll('.editor-card').forEach(b =>
   b.addEventListener('click', () => app._pickEditor(b.dataset.fmt)));
 document.getElementById('opt-strip-audio').addEventListener('change',   e => app._setExportOption('strip', e.target.checked));
 document.getElementById('opt-drop-unsynced').addEventListener('change', e => app._setExportOption('drop', e.target.checked));
+document.getElementById('opt-fps').addEventListener('change',           e => { app._exportFps = Number(e.target.value); });
 document.getElementById('export-cancel').addEventListener('click', () => app._closeExport());
 document.getElementById('export-go').addEventListener('click', () => app.doExport());
 // Click outside the dialog closes it

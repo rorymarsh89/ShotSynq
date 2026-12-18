@@ -124,6 +124,11 @@
         <span><span class="opt-name">Remove camera audio</span><span class="opt-help">Only where a recorder covers the clip. Camera audio stays where no recorder was running.</span></span></label>
       <label class="opt-row"><input type="checkbox" id="opt-drop-unsynced">
         <span><span class="opt-name">Remove unsynced clips</span><span class="opt-help">Otherwise they go on their own tracks at the end of the timeline.</span></span></label>
+      <div id="export-fps-block" style="display:none">
+        <div class="modal-sub">Timeline frame rate</div>
+        <label class="opt-row fps-row"><select id="opt-fps"></select>
+          <span><span class="opt-help" id="opt-fps-help"></span></span></label>
+      </div>
       <div class="modal-actions">
         <button type="button" class="btn" id="export-cancel">Cancel</button>
         <button type="button" class="btn btn-export next" id="export-go">&#x2191; Export</button>

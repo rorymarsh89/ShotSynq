@@ -19,8 +19,9 @@ fn main() {
     }).collect();
     let tracks = export::place_unsynced(&tracks);
     let strip = if a.get(3).is_some_and(|x| x == "strip") { export::scratch_to_strip(&tracks) } else { Default::default() };
+    let seq = shotsynq_core::fps::timeline_rate(&tracks);
     let mut n = 0;
     let mut ids = || { n += 1; format!("ID{n:04}") };
-    let xml = if a[2] == "fcpxml" { export::build_fcpxml(&tracks, "SyncApp Project", &mut ids, &strip) } else { export::build_fcp7_xml(&tracks, "SyncApp Project", &mut ids, &strip) };
+    let xml = if a[2] == "fcpxml" { export::build_fcpxml(&tracks, "SyncApp Project", &mut ids, &strip, seq) } else { export::build_fcp7_xml(&tracks, "SyncApp Project", &mut ids, &strip, seq) };
     print!("{}", xml.unwrap());
 }

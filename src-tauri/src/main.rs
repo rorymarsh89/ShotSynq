@@ -490,7 +490,8 @@ fn clear_all(app: AppHandle, st: State<AppState>) {
 }
 
 #[tauri::command]
-async fn export_timeline(app: AppHandle, fmt: String, strip_camera_audio: bool, drop_unsynced: bool) -> Value {
+/// `fps`: timeline frame rate; None = the rate most of the footage was shot at.
+async fn export_timeline(app: AppHandle, fmt: String, strip_camera_audio: bool, drop_unsynced: bool, fps: Option<f64>) -> Value {
     let format = match fmt.as_str() {
         "premiere" => export::Format::Premiere,
         "fcpxml" => export::Format::Fcpxml,
@@ -516,7 +517,7 @@ async fn export_timeline(app: AppHandle, fmt: String, strip_camera_audio: bool, 
     // The exported timeline starts at the first clip, even if a nudge just
     // left a gap before it
     shotsynq_core::session::rebase_tracks(&mut tracks);
-    let opts = export::ExportOptions { strip_camera_audio, drop_unsynced };
+    let opts = export::ExportOptions { strip_camera_audio, drop_unsynced, fps };
     match export::export(&tracks, format, &path.to_string_lossy(), opts) {
         Ok(()) => json!({"success": true, "path": path.file_name().unwrap_or_default().to_string_lossy()}),
         Err(e) => json!({"success": false, "error": e}),

@@ -664,15 +664,10 @@ impl Session {
         true
     }
 
-    /// Frame rate for nudging: the first camera's, else 25.
+    /// Frame rate for nudging: the timeline's (the rate most of the footage
+    /// was shot at, as the export uses), else 25.
     pub fn timeline_fps(&self) -> f64 {
-        self.tracks
-            .iter()
-            .filter(|t| t.is_video)
-            .flat_map(|t| &t.clips)
-            .find_map(|c| c.frame_rate)
-            .filter(|&f| f > 1.0)
-            .unwrap_or(25.0)
+        crate::fps::timeline_rate(&self.tracks).fps()
     }
 
     fn reindex_batches(&mut self, f: impl Fn(usize) -> Option<usize>) {
@@ -957,6 +952,11 @@ impl Session {
                 "synced": any_synced || self.synced,
                 "new": new,
                 "fps": self.timeline_fps(),
+                // Video frame rates in use, most footage first: [{fps, label, clips}]
+                "rates": crate::fps::rates_in_use(&self.tracks)
+                    .into_iter()
+                    .map(|(r, n)| json!({"fps": r.fps(), "label": r.label(), "clips": n}))
+                    .collect::<Vec<_>>(),
                 "footage": all.iter().map(|c| c.duration).sum::<f64>(),
                 "sync_seconds": self.last_sync_secs,
                 // Changes when the clips all moved left to start at 0

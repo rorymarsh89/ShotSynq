@@ -84,15 +84,18 @@ fn kind<'a>(info: &'a Value, k: &'a str) -> impl Iterator<Item = &'a Value> {
     streams(info).filter(move |s| s["codec_type"] == k)
 }
 
+/// The picture stream. Cover art in an audio file (attached_pic) doesn't count.
 fn video(info: &Value) -> Option<&Value> {
-    kind(info, "video").next()
+    kind(info, "video").find(|s| s["disposition"]["attached_pic"].as_i64() != Some(1))
 }
 
+/// Frames per second, snapped to the standard rate it means. The average
+/// rate comes first: it is right for interlaced and variable-rate (phone)
+/// video, where r_frame_rate gives the field rate or a timer tick.
 fn frame_rate(info: &Value) -> Option<f64> {
-    let fr = video(info)?["r_frame_rate"].as_str().unwrap_or("25/1");
-    let (n, d) = fr.split_once('/')?;
-    let v = n.parse::<f64>().ok()? / d.parse::<f64>().ok()?;
-    Some((v * 1000.0).round() / 1000.0)
+    let v = video(info)?;
+    let rate = |k: &str| v[k].as_str().and_then(crate::fps::parse_ratio);
+    Some(crate::fps::snap(rate("avg_frame_rate").or_else(|| rate("r_frame_rate")).unwrap_or(25.0)))
 }
 
 fn audio_channels(info: &Value) -> u32 {

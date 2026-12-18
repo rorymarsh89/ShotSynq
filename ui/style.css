@@ -731,6 +731,9 @@ html, body { font-size: 14px; background: #121316; }
 .opt-row input { margin-top: 3px; accent-color: #4f8ef7; cursor: pointer; }
 .opt-name { display: block; font-size: 14px; color: #eee; }
 .opt-help { display: block; font-size: 12px; color: rgba(255,255,255,0.45); margin-top: 2px; line-height: 1.35; }
+.fps-row { flex-direction: column; gap: 4px; cursor: default; }
+.fps-row select { background: rgba(255,255,255,0.06); color: #fff; border: 1px solid rgba(255,255,255,0.15); border-radius: 6px; padding: 5px 8px; font: inherit; font-size: 13px; cursor: pointer; }
+.fps-row select option { background: #1e1f24; color: #fff; }
 .export-modal .modal-actions { margin-top: 10px; }
 .export-modal .btn:disabled { opacity: 0.4; cursor: default; }
 
