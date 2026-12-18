@@ -20,7 +20,7 @@ fn main() {
         });
         clips.sort_by(|a, b| shotsynq_core::model::natural_cmp(&a.name, &b.name));
         let first = &clips[0];
-        let mut tr = Track::new(t["name"].as_str().unwrap().into(), first.fingerprint.clone(), first.is_video, "#4f8ef7".into());
+        let mut tr = Track::new(t["name"].as_str().unwrap().into(), first.fingerprint.clone(), first.is_video, shotsynq_core::model::TRACK_COLORS[tracks.len() % 10].into());
         tr.clips = clips;
         tracks.push(tr);
     }
