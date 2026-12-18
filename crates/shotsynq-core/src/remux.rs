@@ -248,7 +248,10 @@ pub fn ffmpeg_args(job: &Job, kind: Kind, out: &str, lead: f64, camera_streams: 
     for m in cam_maps {
         a.extend(["-map".into(), m]);
     }
-    a.extend(["-map_metadata".into(), "0".into(), "-c:v".into(), "copy".into()]);
+    // Keep every tag of the source, not only those MOV has names for: MXF
+    // keeps its make/model (company_name, product_name), recording date and
+    // clip names, so the file reads back as the same camera
+    a.extend(["-map_metadata".into(), "0".into(), "-movflags".into(), "use_metadata_tags".into(), "-c:v".into(), "copy".into()]);
     a.extend(["-c:a".into(), "pcm_s24le".into(), "-ar".into(), SAMPLE_RATE.to_string()]);
     for (i, r) in job.recorders.iter().enumerate() {
         a.extend([format!("-metadata:s:a:{i}"), format!("title={}", r.title)]);
@@ -513,6 +516,38 @@ mod tests {
         let rep = render(&plan(&tracks, false), Kind::Mov, &out, &|_, _, _, f| seen.lock().unwrap().push(f), &AtomicBool::new(false));
         assert_eq!(rep.written.len(), 1, "{:?}", rep.failed);
         assert!(seen.lock().unwrap().iter().any(|&f| f > 0.5), "{:?}", seen.lock().unwrap());
+    }
+
+    /// Needs ffmpeg on PATH: a rendered MXF keeps what ShotSynq reads from
+    /// it (device, timecode, recording date).
+    #[test]
+    #[ignore]
+    fn render_keeps_camera_metadata() {
+        let dir = std::env::temp_dir().join("shotsynq_remux_meta");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("C70_001.MXF").to_string_lossy().into_owned();
+        let rec = dir.join("r.wav").to_string_lossy().into_owned();
+        let ok = |a: &[&str]| assert!(media::command("ffmpeg").args(a).status().unwrap().success());
+        ok(&["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=s=1920x1080:r=25:d=2", "-f", "lavfi", "-i", "sine=d=2", "-f", "lavfi", "-i", "sine=f=900:d=2",
+             "-map", "0:v", "-map", "1:a", "-map", "2:a", "-c:v", "mpeg2video", "-c:a", "pcm_s24le", "-ar", "48000",
+             "-timecode", "01:02:03:04", "-metadata", "creation_time=2026-12-01T10:00:00Z", &src]);
+        ok(&["-v", "error", "-y", "-f", "lavfi", "-i", "sine=d=2", &rec]);
+        let mut cam = media::load_metadata(&src).unwrap();
+        cam.synced = true;
+        let mut r = clip(&rec, 0.0, 2.0, false);
+        r.duration = cam.duration;
+        let tracks = vec![track("Cam", true, vec![cam.clone()]), track("Zoom", false, vec![r])];
+        let out = dir.join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        let rep = render(&plan(&tracks, false), Kind::Mov, &out, &|_, _, _, _| {}, &AtomicBool::new(false));
+        assert_eq!(rep.written.len(), 1, "{:?}", rep.failed);
+        let back = media::load_metadata(&rep.written[0]).unwrap();
+        assert!(cam.device.is_some());
+        assert_eq!(back.device, cam.device);
+        assert_eq!(back.timecode, "01:02:03:04");
+        assert_eq!(back.rec_start, cam.rec_start);
+        assert_eq!(back.frame_rate, cam.frame_rate);
     }
 
     #[test]
