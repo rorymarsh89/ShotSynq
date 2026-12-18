@@ -526,9 +526,11 @@ async fn export_timeline(app: AppHandle, fmt: String, strip_camera_audio: bool, 
 }
 
 /// Write a copy of each synced camera clip with the recorder audio laid in
-/// (video copied untouched) into a folder the user picks.
+/// (video copied untouched), or `wav`: only that audio as a Broadcast WAV
+/// per clip, into a folder the user picks.
 #[tauri::command]
-async fn render_clips(app: AppHandle, strip_camera_audio: bool) -> Value {
+async fn render_clips(app: AppHandle, strip_camera_audio: bool, wav: bool) -> Value {
+    let kind = if wav { remux::Kind::Wav } else { remux::Kind::Mov };
     let mut tracks = app.state::<AppState>().session.lock().unwrap().tracks.clone();
     shotsynq_core::session::rebase_tracks(&mut tracks);
     let jobs = remux::plan(&tracks, strip_camera_audio);
@@ -552,7 +554,7 @@ async fn render_clips(app: AppHandle, strip_camera_audio: bool) -> Value {
         let progress = |i: usize, n: usize, name: &str| {
             set_status(&app2, &format!("Rendering clip {} of {n} · {name} · Cancel stops it", i + 1), "loading")
         };
-        remux::render(&jobs, &dir, &progress, &cancel)
+        remux::render(&jobs, kind, &dir, &progress, &cancel)
     })
     .await;
     let Ok(rep) = rep else {

@@ -1533,7 +1533,7 @@ const app = {
       undo:                 ()           => { app._selection = []; app._selected = null; return inv('undo'); },
       redo:                 ()           => { app._selection = []; app._selected = null; return inv('redo'); },
       export:               (fmt, o)     => inv('export_timeline', { fmt, ...o }),
-      render_clips:         (strip)      => inv('render_clips', { stripCameraAudio: strip }),
+      render_clips:         (strip, wav) => inv('render_clips', { stripCameraAudio: strip, wav }),
       cancel_render:        ()           => inv('cancel_render'),
       remove_unsynced:      ()           => inv('remove_unsynced'),
       move_clips:           (moves)      => inv('move_clips', { moves }),
@@ -1904,12 +1904,15 @@ const app = {
     this._showExportMode(fmt);
   },
 
-  // Rendering clips: the unsynced option doesn't apply
+  // Rendering clips: the unsynced option doesn't apply, nor camera audio for WAVs
   _showExportMode(fmt) {
-    const clips = fmt === 'clips';
+    const clips = fmt === 'clips' || fmt === 'wav';
     document.getElementById('opt-drop-row').classList.toggle('disabled', clips);
     document.getElementById('opt-drop-unsynced').disabled = clips;
-    document.getElementById('export-go').innerHTML = clips ? '&#x2191; Render clips' : '&#x2191; Export';
+    document.getElementById('opt-strip-row').classList.toggle('disabled', fmt === 'wav');
+    document.getElementById('opt-strip-audio').disabled = fmt === 'wav';
+    document.getElementById('export-go').innerHTML =
+      fmt === 'wav' ? '&#x2191; Render audio' : clips ? '&#x2191; Render clips' : '&#x2191; Export';
   },
 
   _setExportOption(key, value) {
@@ -1925,7 +1928,7 @@ const app = {
     const p = prefs.get();
     if (!p.fmt) return;
     this._closeExport();
-    if (p.fmt === 'clips') return this._renderClips(a, p.strip);
+    if (p.fmt === 'clips' || p.fmt === 'wav') return this._renderClips(a, p.strip, p.fmt === 'wav');
     const result = await a.export(p.fmt, { stripCameraAudio: p.strip, dropUnsynced: p.drop });
     if (!result) return;
     if (result.success) {
@@ -1936,18 +1939,18 @@ const app = {
   },
 
   // Camera clips with the recorder audio laid in, into a folder the user picks
-  async _renderClips(a, strip) {
+  async _renderClips(a, strip, wav) {
     this._rendering = true;
     this._render();
     let r;
-    try { r = await a.render_clips(strip); } finally { this._rendering = false; this._render(); }
+    try { r = await a.render_clips(strip, wav); } finally { this._rendering = false; this._render(); }
     if (!r) return;
     const n = r.written || 0;
-    const clips = `${n} clip${n === 1 ? '' : 's'}`;
+    const clips = wav ? `${n} WAV${n === 1 ? '' : 's'}` : `${n} clip${n === 1 ? '' : 's'}`;
     if (r.error) this.setStatus('Render failed: ' + r.error, 'error');
     else if (r.cancelled) this.setStatus(`Render stopped · ${clips} written`, 'default');
     else if (r.failed && r.failed.length) this.setStatus(`Rendered ${clips} · ${r.failed.length} failed: ${r.failed[0]}`, 'error');
-    else if (r.success) this.setStatus(`Rendered ${clips} with recorder audio`, 'success');
+    else if (r.success) this.setStatus(wav ? `Rendered ${clips} of recorder audio` : `Rendered ${clips} with recorder audio`, 'success');
   },
 
   // ── Helpers ───────────────────────────────────────────────────────────────

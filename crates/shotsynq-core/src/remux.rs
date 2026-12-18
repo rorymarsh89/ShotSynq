@@ -2,10 +2,13 @@
 //! copied untouched (no re-encode) and each recorder becomes its own audio
 //! track, cut to the clip's in and out points. Silence fills any part of the
 //! clip a recorder didn't cover. Camera audio can be kept as extra tracks.
+//! Or, instead of a MOV, just the recorder audio for each clip as a
+//! Broadcast WAV stamped with the clip's start timecode.
 
 use crate::export::scratch_to_strip;
 use crate::media;
 use crate::model::Track;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -33,12 +36,31 @@ pub struct AudioOut {
     pub segments: Vec<Segment>,
 }
 
+/// What gets written for each camera clip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// The clip's picture (copied) with the recorder audio as its tracks.
+    Mov,
+    /// Recorder audio only: one WAV, each recorder in its own channels.
+    Wav,
+}
+
+impl Kind {
+    fn ext(self) -> &'static str {
+        match self {
+            Kind::Mov => "mov",
+            Kind::Wav => "wav",
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Job {
     pub source: String,
     pub name: String,
     pub duration: f64,
     pub timecode: Option<String>,
+    pub frame_rate: Option<f64>,
     pub recorders: Vec<AudioOut>,
     pub keep_camera_audio: bool,
 }
@@ -90,6 +112,7 @@ pub fn plan(tracks: &[Track], strip: bool) -> Vec<Job> {
             name: cam.name.clone(),
             duration: cam.duration,
             timecode: cam.has_timecode.then(|| cam.timecode.clone()),
+            frame_rate: cam.frame_rate,
             recorders,
             keep_camera_audio: !stripped.contains(&cam.path),
         });
@@ -97,10 +120,29 @@ pub fn plan(tracks: &[Track], strip: bool) -> Vec<Job> {
     jobs
 }
 
-/// "C70_690.MXF" -> "C70_690_synced.mov"
-pub fn output_name(source_name: &str) -> String {
+/// "C70_690.MXF" -> "C70_690_synced.mov" (or .wav)
+pub fn output_name(source_name: &str, kind: Kind) -> String {
     let stem = Path::new(source_name).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    format!("{stem}_synced.mov")
+    format!("{stem}_synced.{}", kind.ext())
+}
+
+/// Samples since midnight at `sr` for a start timecode ("01:00:00:00", or
+/// drop-frame "01:00:00;00"), for a Broadcast WAV's time reference.
+pub fn timecode_samples(tc: &str, fps: f64, sr: u32) -> Option<u64> {
+    let drop = tc.contains(';');
+    let p: Vec<u64> = tc.split([':', ';', '.']).map(|x| x.trim().parse().ok()).collect::<Option<_>>()?;
+    let [h, m, sec, f] = p[..] else { return None };
+    let nominal = fps.round().max(1.0) as u64;
+    let mut frames = ((h * 60 + m) * 60 + sec) * nominal + f;
+    if drop && nominal % 30 == 0 {
+        // Drop-frame skips 2 (4 at 59.94) frame numbers each minute but every tenth
+        let d = nominal / 15;
+        let mins = h * 60 + m;
+        frames -= d * (mins - mins / 10);
+    }
+    // NTSC rates run 1000/1001 slow: frame n is at n * 1001 / (nominal * 1000) s
+    let real = if (fps - nominal as f64).abs() > 0.001 { frames as f64 * 1001.0 / (nominal as f64 * 1000.0) } else { frames as f64 / fps };
+    Some((real * sr as f64).round() as u64)
 }
 
 fn secs(v: f64) -> String {
@@ -110,7 +152,9 @@ fn secs(v: f64) -> String {
 /// FFmpeg arguments (after the program name) to render `job` into `out`.
 /// `lead`: how far the camera's audio starts after its video (s), so the
 /// recorder lines up with the picture as the sync heard it.
-pub fn ffmpeg_args(job: &Job, out: &str, lead: f64, camera_audio_streams: usize) -> Vec<String> {
+/// `channels`: channel count of each recorder file's first audio stream
+/// (needed to merge them into one WAV; unused for MOV).
+pub fn ffmpeg_args(job: &Job, kind: Kind, out: &str, lead: f64, camera_audio_streams: usize, channels: &HashMap<String, u32>) -> Vec<String> {
     let mut a: Vec<String> = ["-v", "error", "-nostdin", "-y", "-i", &job.source].iter().map(|s| s.to_string()).collect();
     // One input per recorder file
     let mut files: Vec<&str> = vec![];
@@ -145,7 +189,34 @@ pub fn ffmpeg_args(job: &Job, out: &str, lead: f64, camera_audio_streams: usize)
         } else {
             labels
         };
-        graph.push(format!("{joined}apad=whole_dur={dur},atrim=end={dur}[r{ri}]"));
+        // One sample format for all, so recorders can be merged into one file
+        let layout = if kind == Kind::Wav {
+            let n = r.segments.iter().map(|s| channels.get(&s.path).copied().unwrap_or(1)).max().unwrap_or(1).max(1);
+            format!(":channel_layouts={n}c")
+        } else {
+            String::new()
+        };
+        graph.push(format!("{joined}apad=whole_dur={dur},atrim=end={dur},aformat=sample_fmts=s32:sample_rates={SAMPLE_RATE}{layout}[r{ri}]"));
+    }
+    if kind == Kind::Wav {
+        // One file, each recorder in its own channels
+        let n = job.recorders.len();
+        if n > 1 {
+            let ins: String = (0..n).map(|i| format!("[r{i}]")).collect();
+            graph.push(format!("{ins}amerge=inputs={n}[wav]"));
+        } else {
+            graph.push("[r0]anull[wav]".into());
+        }
+        a.extend(["-filter_complex".into(), graph.join(";"), "-map".into(), "[wav]".into()]);
+        a.extend(["-c:a".into(), "pcm_s24le".into(), "-ar".into(), SAMPLE_RATE.to_string()]);
+        let names: Vec<&str> = job.recorders.iter().map(|r| r.title.as_str()).collect();
+        a.extend(["-metadata".into(), format!("description={} · {}", job.name, names.join(", "))]);
+        a.extend(["-metadata".into(), "originator=ShotSynq".into()]);
+        let tr = job.timecode.as_deref().and_then(|tc| timecode_samples(tc, job.frame_rate.unwrap_or(25.0), SAMPLE_RATE));
+        a.extend(["-metadata".into(), format!("time_reference={}", tr.unwrap_or(0))]);
+        a.extend(["-write_bext".into(), "1".into(), "-rf64".into(), "auto".into()]);
+        a.extend(["-t".into(), dur, "-f".into(), "wav".into(), out.into()]);
+        return a;
     }
     a.extend(["-filter_complex".into(), graph.join(";")]);
     a.extend(["-map".into(), "0:v:0".into()]);
@@ -179,13 +250,13 @@ fn start_time(stream: Option<&serde_json::Value>) -> f64 {
 }
 
 /// A free name in `dir`: "x_synced.mov", then "x_synced (2).mov"…
-fn free_path(dir: &Path, name: &str) -> PathBuf {
+fn free_path(dir: &Path, name: &str, ext: &str) -> PathBuf {
     let p = dir.join(name);
     if !p.exists() {
         return p;
     }
-    let stem = name.trim_end_matches(".mov");
-    (2..).map(|n| dir.join(format!("{stem} ({n}).mov"))).find(|p| !p.exists()).unwrap()
+    let stem = name.trim_end_matches(&format!(".{ext}"));
+    (2..).map(|n| dir.join(format!("{stem} ({n}).{ext}"))).find(|p| !p.exists()).unwrap()
 }
 
 #[derive(Debug, Default)]
@@ -198,7 +269,7 @@ pub struct Report {
 
 /// Render every job into `dir`. `progress(done, total, name)` is called
 /// before each clip. Never overwrites: existing names get " (2)".
-pub fn render(jobs: &[Job], dir: &Path, progress: &dyn Fn(usize, usize, &str), cancel: &AtomicBool) -> Report {
+pub fn render(jobs: &[Job], kind: Kind, dir: &Path, progress: &dyn Fn(usize, usize, &str), cancel: &AtomicBool) -> Report {
     let mut rep = Report::default();
     for (i, job) in jobs.iter().enumerate() {
         if cancel.load(Ordering::Relaxed) {
@@ -206,7 +277,7 @@ pub fn render(jobs: &[Job], dir: &Path, progress: &dyn Fn(usize, usize, &str), c
             break;
         }
         progress(i, jobs.len(), &job.name);
-        match render_one(job, dir, cancel) {
+        match render_one(job, kind, dir, cancel) {
             Ok(Some(p)) => rep.written.push(p),
             Ok(None) => {
                 rep.cancelled = true;
@@ -218,7 +289,7 @@ pub fn render(jobs: &[Job], dir: &Path, progress: &dyn Fn(usize, usize, &str), c
     rep
 }
 
-fn render_one(job: &Job, dir: &Path, cancel: &AtomicBool) -> Result<Option<String>, String> {
+fn render_one(job: &Job, kind: Kind, dir: &Path, cancel: &AtomicBool) -> Result<Option<String>, String> {
     let info = media::probe(&job.source)?;
     let streams: Vec<&serde_json::Value> = info["streams"].as_array().into_iter().flatten().collect();
     let video = streams.iter().find(|s| s["codec_type"] == "video").copied();
@@ -227,9 +298,25 @@ fn render_one(job: &Job, dir: &Path, cancel: &AtomicBool) -> Result<Option<Strin
     }
     let cam_audio: Vec<_> = streams.iter().filter(|s| s["codec_type"] == "audio").copied().collect();
     let lead = cam_audio.first().map(|a| start_time(Some(a)) - start_time(video)).unwrap_or(0.0);
-    let out = free_path(dir, &output_name(&job.name));
-    let part = out.with_extension("mov.part");
-    let args = ffmpeg_args(job, &part.to_string_lossy(), lead, cam_audio.len());
+    let out = free_path(dir, &output_name(&job.name, kind), kind.ext());
+    let part = out.with_extension(format!("{}.part", kind.ext()));
+    let mut channels = HashMap::new();
+    if kind == Kind::Wav {
+        for s in job.recorders.iter().flat_map(|r| &r.segments) {
+            if !channels.contains_key(&s.path) {
+                let info = media::probe(&s.path)?;
+                let n = info["streams"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|st| st["codec_type"] == "audio")
+                    .and_then(|st| st["channels"].as_u64())
+                    .unwrap_or(1);
+                channels.insert(s.path.clone(), n as u32);
+            }
+        }
+    }
+    let args = ffmpeg_args(job, kind, &part.to_string_lossy(), lead, cam_audio.len(), &channels);
     let mut child = media::command("ffmpeg")
         .args(&args)
         .stdout(Stdio::null())
@@ -327,6 +414,19 @@ mod tests {
 
     #[test]
     fn names() {
-        assert_eq!(output_name("C70_690.MXF"), "C70_690_synced.mov");
+        assert_eq!(output_name("C70_690.MXF", Kind::Mov), "C70_690_synced.mov");
+        assert_eq!(output_name("C70_690.MXF", Kind::Wav), "C70_690_synced.wav");
+    }
+
+    #[test]
+    fn bwf_time_reference() {
+        assert_eq!(timecode_samples("01:00:00:00", 25.0, 48000), Some(3600 * 48000));
+        assert_eq!(timecode_samples("00:00:01:12", 25.0, 48000), Some(48000 + 12 * 1920));
+        // Drop-frame 00:10:00;00 is exactly 17982 frames = 599.9994 s
+        assert_eq!(timecode_samples("00:10:00;00", 29.97, 48000), Some((17982.0 * 1001.0 / 30000.0 * 48000.0f64).round() as u64));
+        // Drop-frame 01:00:00;00 ≈ one real hour
+        let s = timecode_samples("01:00:00;00", 29.97, 48000).unwrap() as f64 / 48000.0;
+        assert!((s - 3600.0).abs() < 0.01, "{s}");
+        assert_eq!(timecode_samples("nonsense", 25.0, 48000), None);
     }
 }

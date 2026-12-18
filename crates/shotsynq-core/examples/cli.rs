@@ -1,5 +1,5 @@
 //! ShotSynq CLI: cargo run --example cli -- tracks.json [--export resolve|premiere|fcpxml out.xml]
-//!   [--render out_dir [--strip]]  (camera clips with the recorder audio laid in)
+//!   [--render out_dir [--strip] [--wav]]  (camera clips with the recorder audio laid in)
 //! tracks.json: [{"name": "Camera 1", "paths": ["a.mxf", ...]}, ...]
 use std::sync::atomic::AtomicBool;
 use shotsynq_core::{engine, export, media, model::Track, remux};
@@ -51,7 +51,7 @@ fn main() {
     }
     if args.len() >= 4 && args[2] == "--render" {
         let jobs = remux::plan(&tracks, args.get(4).is_some_and(|a| a == "--strip"));
-        let rep = remux::render(&jobs, std::path::Path::new(&args[3]), &|i, n, name| eprintln!("rendering {}/{n} {name}", i + 1), &AtomicBool::new(false));
+        let rep = remux::render(&jobs, if args.iter().any(|a| a == "--wav") { remux::Kind::Wav } else { remux::Kind::Mov }, std::path::Path::new(&args[3]), &|i, n, name| eprintln!("rendering {}/{n} {name}", i + 1), &AtomicBool::new(false));
         eprintln!("{rep:?}");
     }
 }
