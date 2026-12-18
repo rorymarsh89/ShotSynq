@@ -10,7 +10,7 @@
 
 <a href="../../releases/latest"><img src="https://img.shields.io/badge/Download_for_Windows-Windows_10_%2F_11_·_x64-1f6feb?style=for-the-badge&logo=windows&logoColor=white" alt="Download for Windows" height="44"></a> <a href="../../releases/latest"><img src="https://img.shields.io/badge/Download_for_Linux-AppImage_%2F_.deb_·_x64-1f6feb?style=for-the-badge&logo=linux&logoColor=white" alt="Download for Linux" height="44"></a>
 
-Version 0.12.0 · [All releases](../../releases)
+Version 0.13.0 · [All releases](../../releases)
 
 A free, open source alternative to PluralEyes and Syncaila. Add multiple camera and audio sources from a shoot, and align using audio waveforms. **Export to Adobe Premiere Pro, DaVinci Resolve or Final Cut Pro**. No timecode needed.
 
@@ -33,9 +33,10 @@ For one camera and one recorder, often yes. For a whole shoot, not well:
 
 1. **Add media.** Drag in files or whole card folders. Each camera and recorder gets its own track.
 2. **Synchronise.** Clips slide into place, usually in about a second.
-3. **Check.** Weak matches are marked in amber: **Keep** or **Remove** each one. Anything that couldn't be synced sits in red at the end of the timeline. Move clips by dragging or with `,` and `.`; undo with Ctrl+Z.
+3. **Check.** Weak matches are marked in amber: **Keep** or **Remove** each one. Anything that couldn't be synced sits in red at the end of the timeline; remove it and any track left empty goes too. Move clips by dragging or with `,` and `.`; undo with Ctrl+Z.
+   Cameras with several audio channels (a C70 MXF has four) show the count under the track name: click the arrow to see each channel's waveform and remove the ones you don't want exported.
 4. **Export.** Pick your editor. Your original files are referenced, never copied or changed.
-   Or, under Individual Clips, pick **New Clips with Synced Audio** for a new MOV of each camera clip with the recorder sound laid in, cut to the clip (picture copied untouched, camera audio kept as extra tracks unless you remove it), or **Recorder Audio Only** for a Broadcast WAV per clip, cut to match and stamped with its start timecode.
+   Or, under Individual Clips, pick **New Clips with Synced Audio** for a new MOV of each camera clip with the recorder sound laid in, cut to the clip (picture copied untouched, camera details and timecode kept, camera audio kept as extra tracks unless you remove it), or **Recorder Audio Only** for a Broadcast WAV per clip, cut to match and stamped with its start timecode.
 
 **Works with** anything FFmpeg can read with an audio track: MP4, MOV, MXF, MTS, MKV, WAV/BWF, FLAC, MP3 and more, including **Blackmagic RAW** and **ARRI MXF**.
 
@@ -49,7 +50,7 @@ For one camera and one recorder, often yes. For a whole shoot, not well:
 
 **4. Building the timeline.** Matches are accepted strongest first, and refused if they'd put two clips from one camera on top of each other, since a camera can't record twice at once. All matches are then solved together, so small errors average out. A clip that matches in several places at once, like an edit exported by mistake, is spotted and left out.
 
-**5. Exporting.** The result is written as FCP7 XML (Premiere and Resolve) or FCPXML (Final Cut Pro), pointing at your original files. Clips carry a label colour matching their lane (Premiere), or an audio role named after their lane (Final Cut: recorders under Dialogue, camera sound under Camera Audio).
+**5. Exporting.** The result is written as FCP7 XML (Premiere and Resolve) or FCPXML (Final Cut Pro), pointing at your original files. Clips carry a label colour matching their lane (Premiere), or an audio role named after their lane (Final Cut: recorders under Dialogue, camera sound under Camera Audio). Audio channels you removed are left out.
 
 ## Limitations
 
