@@ -1904,13 +1904,9 @@ const app = {
     this._showExportMode(fmt);
   },
 
-  // Rendering clips: the camera-audio option reads differently and the
-  // unsynced option doesn't apply
+  // Rendering clips: the unsynced option doesn't apply
   _showExportMode(fmt) {
     const clips = fmt === 'clips';
-    document.getElementById('opt-strip-help').textContent = clips
-      ? 'Only where a recorder covers at least half the clip. Otherwise camera audio is kept as extra tracks after the recorder audio.'
-      : 'Only where a recorder covers the clip. Camera audio stays where no recorder was running.';
     document.getElementById('opt-drop-row').classList.toggle('disabled', clips);
     document.getElementById('opt-drop-unsynced').disabled = clips;
     document.getElementById('export-go').innerHTML = clips ? '&#x2191; Render clips' : '&#x2191; Export';
