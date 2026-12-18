@@ -1195,6 +1195,7 @@ mod tests {
         s.set_channel_removed(0, 2, true); // no change, no undo step
         assert_eq!(s.tracks[0].removed_channels, vec![2, 3]);
         assert_eq!(s.state()["tracks"][0]["channels"], 4);
+        assert_eq!(s.tracks[0].meta_lines().last().unwrap(), "2 of 4 audio channels");
         s.undo();
         assert_eq!(s.tracks[0].removed_channels, vec![3]);
         s.set_channel_removed(0, 3, false);

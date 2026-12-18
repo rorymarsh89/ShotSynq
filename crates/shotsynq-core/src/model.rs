@@ -136,10 +136,17 @@ impl Track {
         let count = format!("{n} clip{}", if n == 1 { "" } else { "s" });
         let total: f64 = self.clips.iter().map(|c| c.duration).sum();
         let stats = format!("{count} · {}", fmt_duration(total));
-        match self.clips.iter().find_map(|c| c.device.clone()) {
+        let mut lines = match self.clips.iter().find_map(|c| c.device.clone()) {
             Some(d) => vec![d, stats],
             None => vec![stats],
+        };
+        // Camera lanes with several embedded channels open to show them
+        let ch = self.max_channels();
+        if self.is_video && ch > 1 {
+            let kept = (0..ch as usize).filter(|&c| self.keeps_channel(c)).count();
+            lines.push(if kept == ch as usize { format!("{ch} audio channels") } else { format!("{kept} of {ch} audio channels") });
         }
+        lines
     }
 }
 

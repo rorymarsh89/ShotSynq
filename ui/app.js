@@ -393,6 +393,11 @@ const app = {
         const l = document.createElement('div');
         l.textContent = line;
         l.title = line;  // full name on hover when cut short
+        if (/audio channels$/.test(line) && this._hasChannels(track)) {
+          l.className = 'meta-channels';
+          l.title = this._openLanes.has(track.id) ? 'Hide audio channels' : 'Show audio channels';
+          l.addEventListener('click', () => this._toggleLane(track.id));
+        }
         meta.appendChild(l);
       });
 

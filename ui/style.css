@@ -1100,7 +1100,7 @@ canvas.clip-wave.wave-in { animation: wave-in 400ms ease-out; }
 /* ── Embedded audio channels (camera lanes) ─────────────────────────────────── */
 .track-expand {
   background: none; border: none; color: rgba(255,255,255,0.55); cursor: pointer;
-  font-size: 12px; width: 16px; height: 16px; line-height: 16px; padding: 0; margin: 0 -4px 0 0;
+  font-size: 18px; width: 22px; height: 22px; line-height: 22px; padding: 0; margin: 0 -6px 0 0;
   border-radius: 3px; flex-shrink: 0; transition: transform 0.12s ease;
 }
 .track-expand:hover { color: #fff; background: rgba(255,255,255,0.08); }
@@ -1123,3 +1123,5 @@ canvas.clip-wave.wave-in { animation: wave-in 400ms ease-out; }
 }
 .channel-wave { position: absolute; top: 4px; height: 26px; border-radius: 4px; }
 .channel-row.removed .channel-wave { opacity: 0.2; }
+.track-meta .meta-channels { cursor: pointer; }
+.track-meta .meta-channels:hover { color: #fff; }
