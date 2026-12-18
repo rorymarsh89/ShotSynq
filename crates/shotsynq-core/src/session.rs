@@ -717,9 +717,30 @@ impl Session {
         if self.tracks.get(ti).is_some_and(|t| ci < t.clips.len()) {
             self.checkpoint();
             self.tracks[ti].clips.remove(ci);
+            if self.tracks[ti].clips.is_empty() {
+                self.drop_lanes(&[self.tracks[ti].id]);
+            }
             self.rebase();
         }
         self.finish_batches();
+    }
+
+    /// Ids of lanes that hold clips.
+    fn filled_lanes(&self) -> Vec<u64> {
+        self.tracks.iter().filter(|t| !t.clips.is_empty()).map(|t| t.id).collect()
+    }
+
+    /// Remove the lanes among `ids` that are now empty (part of the edit
+    /// that emptied them, so they come back with its undo).
+    fn drop_lanes(&mut self, ids: &[u64]) {
+        let mut i = self.tracks.len();
+        while i > 0 {
+            i -= 1;
+            if self.tracks[i].clips.is_empty() && ids.contains(&self.tracks[i].id) {
+                self.tracks.remove(i);
+                self.reindex_batches(|ti| if ti == i { None } else if ti > i { Some(ti - 1) } else { Some(ti) });
+            }
+        }
     }
 
     /// Remove several clips as one undo step.
@@ -732,9 +753,11 @@ impl Session {
             return;
         }
         self.checkpoint();
+        let filled = self.filled_lanes();
         for t in &mut self.tracks {
             t.clips.retain(|c| !paths.contains(&c.path));
         }
+        self.drop_lanes(&filled);
         self.rebase();
         self.finish_batches();
     }
@@ -746,6 +769,7 @@ impl Session {
         }
         self.checkpoint();
         let before: usize = self.tracks.iter().map(|t| t.clips.len()).sum();
+        let filled = self.filled_lanes();
         for t in &mut self.tracks {
             t.clips.retain(|c| c.synced || !c.sync_tried); // keep files added since
         }
@@ -753,6 +777,7 @@ impl Session {
         if removed == 0 {
             self.drop_checkpoint();
         } else {
+            self.drop_lanes(&filled);
             self.rebase();
         }
         removed
@@ -1200,6 +1225,29 @@ mod tests {
         assert_eq!(s.tracks[0].removed_channels, vec![3]);
         s.set_channel_removed(0, 3, false);
         assert!(s.tracks[0].removed_channels.is_empty());
+    }
+
+    #[test]
+    fn removing_unsynced_drops_emptied_lanes_and_undoes() {
+        let mut s = Session::new();
+        s.synced = true;
+        for (id, name, ok) in [(1, "Camera 1", true), (2, "Camera 2", false)] {
+            let mut t = Track::new(name.into(), String::new(), true, String::new());
+            t.id = id;
+            t.clips.push(Clip { path: format!("{id}.mov"), synced: ok, sync_tried: true, duration: 5.0, ..Default::default() });
+            s.tracks.push(t);
+        }
+        let mut empty = Track::new("Track 1".into(), String::new(), false, String::new());
+        empty.id = 3;
+        empty.user_lane = true;
+        s.tracks.push(empty);
+        assert_eq!(s.remove_unsynced(), 1);
+        let names: Vec<_> = s.tracks.iter().map(|t| t.display_name.as_str()).collect();
+        assert_eq!(names, ["Camera 1", "Track 1"], "emptied lane goes, a lane that was already empty stays");
+        s.undo();
+        assert_eq!(s.tracks.len(), 3);
+        s.delete_clip(0, 0);
+        assert_eq!(s.tracks[0].display_name, "Camera 2");
     }
 
     #[test]
