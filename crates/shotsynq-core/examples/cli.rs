@@ -51,7 +51,7 @@ fn main() {
     }
     if args.len() >= 4 && args[2] == "--render" {
         let jobs = remux::plan(&tracks, args.get(4).is_some_and(|a| a == "--strip"));
-        let rep = remux::render(&jobs, if args.iter().any(|a| a == "--wav") { remux::Kind::Wav } else { remux::Kind::Mov }, std::path::Path::new(&args[3]), &|i, n, name| eprintln!("rendering {}/{n} {name}", i + 1), &AtomicBool::new(false));
+        let rep = remux::render(&jobs, if args.iter().any(|a| a == "--wav") { remux::Kind::Wav } else { remux::Kind::Mov }, std::path::Path::new(&args[3]), &|i, n, name, f| eprintln!("rendering {}/{n} {name} {:.0}%", i + 1, f * 100.0), &AtomicBool::new(false));
         eprintln!("{rep:?}");
     }
 }

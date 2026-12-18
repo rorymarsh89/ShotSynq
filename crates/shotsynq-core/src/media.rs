@@ -257,6 +257,7 @@ pub fn load_metadata(path: &str) -> Result<Clip, String> {
         audio_loaded: false,
         load_error: None,
         waveform: vec![],
+        channel_waveforms: vec![],
         features: None,
         offset: 0.0,
         synced: false,
@@ -363,6 +364,61 @@ pub fn waveform_peaks(audio: &[f32], bars: usize) -> Vec<f32> {
     peaks.iter().map(|p| (p / reference).min(1.0).powf(0.85)).collect()
 }
 
+const CHANNEL_SAMPLE_RATE: u32 = 4000;
+const CHANNEL_BARS: usize = 200;
+
+/// Every embedded channel (all audio streams side by side) at a low rate,
+/// for the per-channel waveforms. Empty if the streams can't be merged.
+fn decode_channels(path: &str, n_streams: usize, n_channels: usize) -> Vec<Vec<f32>> {
+    let mut c = command("ffmpeg");
+    c.args(["-v", "error", "-nostdin", "-i", path, "-vn"]);
+    let sr = CHANNEL_SAMPLE_RATE.to_string();
+    if n_streams > 1 {
+        let ins: String = (0..n_streams).map(|i| format!("[0:a:{i}]")).collect();
+        c.args(["-filter_complex", &format!("{ins}amerge=inputs={n_streams}[a]"), "-map", "[a]"]);
+    } else {
+        c.args(["-map", "0:a:0"]);
+    }
+    c.args(["-ar", &sr, "-f", "s16le", "-acodec", "pcm_s16le", "-"]);
+    let out = match c.stdout(Stdio::piped()).stderr(Stdio::null()).output() {
+        Ok(o) if o.status.success() => o.stdout,
+        _ => return vec![],
+    };
+    let mut chans = vec![Vec::with_capacity(out.len() / 2 / n_channels.max(1)); n_channels];
+    for (i, b) in out.chunks_exact(2).enumerate() {
+        chans[i % n_channels].push(i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0);
+    }
+    chans
+}
+
+/// Waveforms for several channels on one shared scale (the loudest
+/// channel's), so a near-silent channel stays flat.
+pub fn channel_peaks(chans: &[Vec<f32>], bars: usize) -> Vec<Vec<f32>> {
+    let raw: Vec<Vec<f32>> = chans
+        .iter()
+        .map(|a| {
+            if a.is_empty() {
+                return vec![0.0; bars];
+            }
+            let chunk = (a.len() / bars).max(1);
+            (0..bars)
+                .map(|i| {
+                    let s = (i * chunk).min(a.len());
+                    let e = (s + chunk).min(a.len());
+                    a[s..e].iter().fold(0.0f32, |m, v| m.max(v.abs()))
+                })
+                .collect()
+        })
+        .collect();
+    let mut all: Vec<f32> = raw.iter().flatten().copied().filter(|&p| p > 0.0).collect();
+    if all.is_empty() {
+        return raw;
+    }
+    all.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let reference = all[((all.len() - 1) as f32 * 0.995) as usize].max(1e-6);
+    raw.into_iter().map(|ch| ch.into_iter().map(|p| (p / reference).min(1.0).powf(0.85)).collect()).collect()
+}
+
 /// Decode audio, build the waveform and sync features. Audio isn't kept.
 pub fn load_audio(clip: &mut Clip) -> Result<(), String> {
     let info = probe(&clip.path)?;
@@ -373,8 +429,17 @@ pub fn load_audio(clip: &mut Clip) -> Result<(), String> {
         clip.audio_loaded = true;
         return Ok(());
     }
-    let idx = best_stream(&clip.path, n_streams, SYNC_SAMPLE_RATE);
-    let audio = decode_audio(&clip.path, idx, SYNC_SAMPLE_RATE, None)?;
+    let n_channels = audio_channels(&info) as usize;
+    let path = clip.path.clone();
+    let (audio, chans) = std::thread::scope(|s| {
+        // Per-channel waveforms are read alongside, for files with several
+        let ch = s.spawn(|| if n_channels > 1 { channel_peaks(&decode_channels(&path, n_streams, n_channels), CHANNEL_BARS) } else { vec![] });
+        let idx = best_stream(&path, n_streams, SYNC_SAMPLE_RATE);
+        let audio = decode_audio(&path, idx, SYNC_SAMPLE_RATE, None);
+        (audio, ch.join().unwrap_or_default())
+    });
+    let audio = audio?;
+    clip.channel_waveforms = chans;
     // Below -60 dBFS throughout = nothing to match (muted or disconnected mic)
     let peak = audio.iter().fold(0.0f32, |m, v| m.max(v.abs()));
     if peak < 0.001 {
@@ -401,6 +466,40 @@ pub fn features_for(audio: &[f32]) -> Option<Features> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn channel_peaks_share_one_scale() {
+        let loud: Vec<f32> = (0..8000).map(|i| (i as f32 * 0.05).sin() * 0.8).collect();
+        let hiss: Vec<f32> = (0..8000).map(|i| if i % 2 == 0 { 0.002 } else { -0.002 }).collect();
+        let p = channel_peaks(&[loud, hiss, vec![]], 50);
+        assert!(p[0].iter().cloned().fold(0.0, f32::max) > 0.9);
+        assert!(p[1].iter().cloned().fold(0.0, f32::max) < 0.02, "an almost empty channel stays flat");
+        assert_eq!(p[2], vec![0.0; 50]);
+    }
+
+    /// Needs ffmpeg on PATH: a C70-style file with four mono streams, the
+    /// last two silent.
+    #[test]
+    #[ignore]
+    fn four_mono_streams_give_four_waveforms() {
+        let dir = std::env::temp_dir().join("shotsynq_ch_test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("c70.mov");
+        let st = command("ffmpeg")
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=black:s=320x240:d=3", "-f", "lavfi", "-i", "sine=f=440:d=3",
+                   "-f", "lavfi", "-i", "sine=f=880:d=3", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono",
+                   "-map", "0:v", "-map", "1:a", "-map", "2:a", "-map", "3:a", "-map", "4:a", "-t", "3", "-c:v", "mpeg4", "-c:a", "pcm_s16le", "-ar", "48000"])
+            .arg(&f)
+            .status()
+            .unwrap();
+        assert!(st.success());
+        let mut c = load_metadata(f.to_str().unwrap()).unwrap();
+        assert_eq!(c.num_audio_channels, 4);
+        load_audio(&mut c).unwrap();
+        let max: Vec<f32> = c.channel_waveforms.iter().map(|w| w.iter().cloned().fold(0.0, f32::max)).collect();
+        assert_eq!(max.len(), 4);
+        assert!(max[0] > 0.5 && max[1] > 0.5 && max[2] < 0.01 && max[3] < 0.01, "{max:?}");
+    }
 
     #[test]
     fn device_names() {

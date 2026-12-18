@@ -300,6 +300,45 @@ const app = {
     this._updateZoomBar();
   },
 
+  // Lanes (by id) showing their audio channels
+  _openLanes: new Set(),
+
+  _hasChannels(track) { return track.is_video && track.channels > 1; },
+
+  _toggleLane(id) {
+    if (this._openLanes.has(id)) this._openLanes.delete(id); else this._openLanes.add(id);
+    this._render();
+  },
+
+  // One row per embedded channel under an open lane, each clip's waveform
+  // for that channel where the clip is
+  _channelRows(track, items, width) {
+    const rows = [];
+    for (let ch = 0; ch < track.channels; ch++) {
+      const row = document.createElement('div');
+      row.className = 'channel-row' + (track.removed_channels.includes(ch) ? ' removed' : '');
+      row.style.width = width + 'px';
+      items.forEach(it => {
+        const peaks = it.clip.channel_waveforms && it.clip.channel_waveforms[ch];
+        if (!peaks) return;
+        const c = document.createElement('canvas');
+        c.className = 'channel-wave';
+        c.style.left = it.leftPx + 'px';
+        c.style.width = it.widthPx + 'px';
+        c.style.background = this._rgba(track.color, 0.10);
+        const dpr = window.devicePixelRatio || 1;
+        const W = Math.min(it.widthPx, 4000), H = 26;
+        c.width = W * dpr; c.height = H * dpr;
+        const ctx = c.getContext('2d');
+        ctx.scale(dpr, dpr);
+        this._waveBars(ctx, peaks, W, H, track.color);
+        row.appendChild(c);
+      });
+      rows.push(row);
+    }
+    return rows;
+  },
+
   _renderSidebar(tracks) {
     // Labels live in an inner box that's shifted to follow the timeline's
     // vertical scroll (see _initWheelZoom)
@@ -354,6 +393,11 @@ const app = {
         const l = document.createElement('div');
         l.textContent = line;
         l.title = line;  // full name on hover when cut short
+        if (/audio channels$/.test(line) && this._hasChannels(track)) {
+          l.className = 'meta-channels';
+          l.title = this._openLanes.has(track.id) ? 'Hide audio channels' : 'Show audio channels';
+          l.addEventListener('click', () => this._toggleLane(track.id));
+        }
         meta.appendChild(l);
       });
 
@@ -367,10 +411,43 @@ const app = {
       removeBtn.addEventListener('click', e => { e.stopPropagation(); const a = app._api(); if (a) a.remove_track(track.index); });
 
       label.appendChild(grip);
+      // Camera lanes with several embedded channels: an arrow opens one row
+      // per channel, each can be removed from the exports
+      const multi = this._hasChannels(track);
+      if (multi) {
+        const open = this._openLanes.has(track.id);
+        const arrow = document.createElement('button');
+        arrow.type = 'button';
+        arrow.className = 'track-expand' + (open ? ' open' : '');
+        arrow.textContent = '▸';
+        arrow.title = open ? 'Hide audio channels' : `Show ${track.channels} audio channels`;
+        arrow.addEventListener('mousedown', e => e.stopPropagation());
+        arrow.addEventListener('click', e => { e.stopPropagation(); this._toggleLane(track.id); });
+        label.appendChild(arrow);
+      }
       label.appendChild(dot);
       label.appendChild(info);
       label.appendChild(removeBtn);
       container.appendChild(label);
+      if (multi && this._openLanes.has(track.id)) {
+        for (let ch = 0; ch < track.channels; ch++) {
+          const removed = track.removed_channels.includes(ch);
+          const cl = document.createElement('div');
+          cl.className = 'channel-label' + (removed ? ' removed' : '');
+          const name = document.createElement('span');
+          name.className = 'channel-name';
+          name.textContent = `Ch ${ch + 1}` + (removed ? ' · removed' : '');
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'channel-toggle';
+          btn.textContent = removed ? '↺' : '✕';
+          btn.title = removed ? 'Put this channel back in the export' : 'Remove this channel from the export';
+          btn.addEventListener('click', () => { const a = this._api(); if (a) a.set_channel_removed(track.index, ch, !removed); });
+          cl.appendChild(name);
+          cl.appendChild(btn);
+          container.appendChild(cl);
+        }
+      }
     });
 
     // + Add track: below every track (and the Unsynced one) so rows stay aligned
@@ -409,7 +486,7 @@ const app = {
     inner.classList.toggle('synced-timeline', !!timeline.synced);
 
     // Remove old track rows, keep the drop hint
-    inner.querySelectorAll('.track-row').forEach(el => el.remove());
+    inner.querySelectorAll('.track-row, .channel-row').forEach(el => el.remove());
 
     if (tracks.length === 0) return;
 
@@ -466,6 +543,10 @@ const app = {
         if (right > innerW) { innerW = right; inner.style.width = innerW + 'px'; }
         row.appendChild(this._clipEl(it));
       });
+      const track = items.length && items[0].track;
+      if (track && this._hasChannels(track) && this._openLanes.has(track.id)) {
+        this._channelRows(track, items, innerW).forEach(r => inner.appendChild(r));
+      }
     });
 
     this._applyReviewFocus();
@@ -1521,6 +1602,7 @@ const app = {
       cancel_sync:          ()           => inv('cancel_sync'),
       remove_track:         (index)      => inv('remove_track', { index }),
       rename_track:         (index, name)=> inv('rename_track', { index, name }),
+      set_channel_removed:  (ti, ch, removed) => inv('set_channel_removed', { trackIndex: ti, channel: ch, removed }),
       delete_clip:          (ti, ci)     => inv('delete_clip', { trackIndex: ti, clipIndex: ci }),
       delete_clips:         (clips)      => inv('delete_clips', { clips }),
       add_lane:             ()           => inv('add_lane'),
@@ -1535,6 +1617,7 @@ const app = {
       export:               (fmt, o)     => inv('export_timeline', { fmt, ...o }),
       render_clips:         (strip, wav) => inv('render_clips', { stripCameraAudio: strip, wav }),
       cancel_render:        ()           => inv('cancel_render'),
+      open_render_folder:   ()           => inv('open_render_folder'),
       remove_unsynced:      ()           => inv('remove_unsynced'),
       move_clips:           (moves)      => inv('move_clips', { moves }),
       open_clip:            (ti, ci, reveal) => inv('open_clip', { trackIndex: ti, clipIndex: ci, reveal }),
@@ -1556,6 +1639,12 @@ const app = {
   _startLaneDrag(e, label, index) {
     if (e.button !== 0 || (this._state && this._state.buttons.cancel)) return;
     e.preventDefault();
+    if (this._openLanes.size) {
+      // Lanes slide by a fixed step, so channel rows close while dragging
+      this._openLanes.clear();
+      this._render();
+      label = document.querySelector(`#sidebar-tracks .track-label[data-track-index="${index}"]`);
+    }
     const labels = [...document.querySelectorAll('#sidebar-tracks .track-label')];
     const rows = labels.map(l => document.querySelector(`#tracks-inner .track-row[data-track-index="${l.dataset.trackIndex}"]`));
     // Distance between one track and the next, in each column
@@ -1691,14 +1780,14 @@ const app = {
       if (d.axis === 'lane') {
         // A drop zone under the last track: dropping there makes a new track
         const inner = document.getElementById('tracks-inner');
-        const rows = inner.querySelectorAll('.track-row');
+        const rows = inner.querySelectorAll('.track-row, .channel-row');
         const last = rows[rows.length - 1];
         if (last) {
           d.newRow = document.createElement('div');
           d.newRow.className = 'new-track-drop';
           d.newRow.textContent = '+ New track';
           d.newRow.style.top = (last.offsetTop + last.offsetHeight) + 'px';
-          d.newRow.style.height = last.offsetHeight + 'px';
+          d.newRow.style.height = '86px';
           d.newRow.style.width = inner.scrollWidth + 'px';
           inner.appendChild(d.newRow);
         }
@@ -1941,16 +2030,60 @@ const app = {
   // Camera clips with the recorder audio laid in, into a folder the user picks
   async _renderClips(a, strip, wav) {
     this._rendering = true;
+    this._renderWav = wav;
     this._render();
     let r;
     try { r = await a.render_clips(strip, wav); } finally { this._rendering = false; this._render(); }
-    if (!r) return;
+    if (!r) { this._hideRenderPanel(); return; }
     const n = r.written || 0;
     const clips = wav ? `${n} WAV${n === 1 ? '' : 's'}` : `${n} clip${n === 1 ? '' : 's'}`;
-    if (r.error) this.setStatus('Render failed: ' + r.error, 'error');
-    else if (r.cancelled) this.setStatus(`Render stopped · ${clips} written`, 'default');
-    else if (r.failed && r.failed.length) this.setStatus(`Rendered ${clips} · ${r.failed.length} failed: ${r.failed[0]}`, 'error');
-    else if (r.success) this.setStatus(wav ? `Rendered ${clips} of recorder audio` : `Rendered ${clips} with recorder audio`, 'success');
+    let msg = null, kind = 'default';
+    if (r.error) { msg = 'Render failed: ' + r.error; kind = 'error'; }
+    else if (r.cancelled) msg = `Render stopped · ${clips} written`;
+    else if (r.failed && r.failed.length) { msg = `Rendered ${clips} · ${r.failed.length} failed: ${r.failed[0]}`; kind = 'error'; }
+    else if (r.success) { msg = wav ? `Rendered ${clips} of recorder audio` : `Rendered ${clips} with recorder audio`; kind = 'success'; }
+    if (msg) this.setStatus(msg, kind);
+    // Folder picker closed: nothing ran, so no panel
+    if (!this._renderPanelOpen) return;
+    const failed = (r.failed && r.failed.length) || 0;
+    const panel = document.querySelector('.render-modal');
+    panel.classList.toggle('done', !!r.success);
+    panel.classList.toggle('failed', !r.success && (failed > 0 || !!r.error));
+    document.getElementById('render-title').textContent = r.success ? 'Done' : r.cancelled ? 'Stopped' : 'Finished with problems';
+    if (r.success) { document.getElementById('render-fill').style.width = '100%'; document.getElementById('render-pct').textContent = '100%'; }
+    document.getElementById('render-what').textContent = `${clips} written` + (failed ? ` · ${failed} failed` : '');
+    document.getElementById('render-name').textContent = failed ? r.failed[0] : (r.error || '');
+    document.getElementById('render-cancel').style.display = 'none';
+    document.getElementById('render-close').style.display = '';
+    document.getElementById('render-open').style.display = n > 0 ? '' : 'none';
+  },
+
+  // Progress from the app while clips render
+  _renderProgress(p) {
+    if (!this._rendering) return;
+    const panel = document.getElementById('render-panel');
+    if (!this._renderPanelOpen) {
+      this._renderPanelOpen = true;
+      const m = panel.querySelector('.render-modal');
+      m.classList.remove('done', 'failed');
+      document.getElementById('render-title').textContent = this._renderWav ? 'Rendering recorder audio' : 'Rendering clips';
+      document.getElementById('render-cancel').style.display = '';
+      document.getElementById('render-cancel').disabled = false;
+      document.getElementById('render-close').style.display = 'none';
+      document.getElementById('render-open').style.display = 'none';
+      panel.style.display = 'flex';
+    }
+    const pct = Math.min(100, Math.floor(((p.index + (p.fraction || 0)) / Math.max(1, p.total)) * 100));
+    document.getElementById('render-fill').style.width = pct + '%';
+    document.getElementById('render-pct').textContent = pct + '%';
+    document.getElementById('render-what').textContent = `Rendering clip ${p.index + 1} of ${p.total}`;
+    document.getElementById('render-name').textContent = p.name;
+    this.setStatus(`Rendering clip ${p.index + 1} of ${p.total} · ${pct}%`, 'loading');
+  },
+
+  _hideRenderPanel() {
+    this._renderPanelOpen = false;
+    document.getElementById('render-panel').style.display = 'none';
   },
 
   // ── Helpers ───────────────────────────────────────────────────────────────
@@ -2046,6 +2179,16 @@ document.querySelectorAll('.editor-card').forEach(b =>
 document.getElementById('opt-strip-audio').addEventListener('change',   e => app._setExportOption('strip', e.target.checked));
 document.getElementById('opt-drop-unsynced').addEventListener('change', e => app._setExportOption('drop', e.target.checked));
 document.getElementById('export-cancel').addEventListener('click', () => app._closeExport());
+document.getElementById('render-cancel').addEventListener('click', e => {
+  e.currentTarget.disabled = true;
+  document.getElementById('render-what').textContent = 'Stopping…';
+  const a = app._api(); if (a) a.cancel_render();
+});
+document.getElementById('render-close').addEventListener('click', () => app._hideRenderPanel());
+document.getElementById('render-open').addEventListener('click', () => {
+  const a = app._api(); if (a) a.open_render_folder();
+  app._hideRenderPanel();
+});
 document.getElementById('export-go').addEventListener('click', () => app.doExport());
 // Click outside the dialog closes it
 document.getElementById('export-dialog').addEventListener('mousedown', e => {
@@ -2077,7 +2220,7 @@ document.getElementById('ctx-menu').addEventListener('click', e => {
 document.addEventListener('mousedown', e => {
   if (!e.target.closest('#ctx-menu')) app._hideMenu();
 });
-document.addEventListener('keydown', e => { if (e.key === 'Escape') app._hideMenu(); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape') { app._hideMenu(); if (!app._rendering) app._hideRenderPanel(); } });
 // Any click or key skips the post-sync reveal
 document.addEventListener('mousedown', () => app._finishAnim(), true);
 document.addEventListener('keydown',   () => app._finishAnim(), true);
@@ -2095,6 +2238,7 @@ document.addEventListener('contextmenu', e => {
   const prefsReady = prefs.load();  // don't miss state events while this loads
   await T.event.listen('state',  e => app.update(e.payload));
   await T.event.listen('status', e => app.setStatus(e.payload.text, e.payload.type));
+  await T.event.listen('render_progress', e => app._renderProgress(e.payload));
   await T.event.listen('tauri://drag-enter', () => document.body.classList.add('drag-active'));
   await T.event.listen('tauri://drag-leave', () => document.body.classList.remove('drag-active'));
   const focusWindow = () => { if (!document.hasFocus()) T.core.invoke('focus_window').catch(() => {}); };

@@ -63,6 +63,8 @@ pub struct Job {
     pub frame_rate: Option<f64>,
     pub recorders: Vec<AudioOut>,
     pub keep_camera_audio: bool,
+    /// Camera audio channels (0-based, across streams) the user removed.
+    pub removed_camera_channels: Vec<u32>,
 }
 
 /// Which camera clips get rendered and with what. Only synced camera clips
@@ -71,7 +73,7 @@ pub struct Job {
 pub fn plan(tracks: &[Track], strip: bool) -> Vec<Job> {
     let stripped = if strip { scratch_to_strip(tracks) } else { Default::default() };
     let mut jobs = vec![];
-    for cam in tracks.iter().filter(|t| t.is_video).flat_map(|t| &t.clips) {
+    for (cam_track, cam) in tracks.iter().filter(|t| t.is_video).flat_map(|t| t.clips.iter().map(move |c| (t, c))) {
         if !cam.synced || cam.excluded || cam.duration <= 0.0 {
             continue;
         }
@@ -115,6 +117,7 @@ pub fn plan(tracks: &[Track], strip: bool) -> Vec<Job> {
             frame_rate: cam.frame_rate,
             recorders,
             keep_camera_audio: !stripped.contains(&cam.path),
+            removed_camera_channels: cam_track.removed_channels.clone(),
         });
     }
     jobs
@@ -152,9 +155,10 @@ fn secs(v: f64) -> String {
 /// FFmpeg arguments (after the program name) to render `job` into `out`.
 /// `lead`: how far the camera's audio starts after its video (s), so the
 /// recorder lines up with the picture as the sync heard it.
-/// `channels`: channel count of each recorder file's first audio stream
-/// (needed to merge them into one WAV; unused for MOV).
-pub fn ffmpeg_args(job: &Job, kind: Kind, out: &str, lead: f64, camera_audio_streams: usize, channels: &HashMap<String, u32>) -> Vec<String> {
+/// `camera_streams`: channel count of each of the camera clip's audio
+/// streams (MOV only). `channels`: channel count of each recorder file's
+/// first audio stream (needed to merge them into one WAV; unused for MOV).
+pub fn ffmpeg_args(job: &Job, kind: Kind, out: &str, lead: f64, camera_streams: &[u32], channels: &HashMap<String, u32>) -> Vec<String> {
     let mut a: Vec<String> = ["-v", "error", "-nostdin", "-y", "-i", &job.source].iter().map(|s| s.to_string()).collect();
     // One input per recorder file
     let mut files: Vec<&str> = vec![];
@@ -218,16 +222,36 @@ pub fn ffmpeg_args(job: &Job, kind: Kind, out: &str, lead: f64, camera_audio_str
         a.extend(["-t".into(), dur, "-f".into(), "wav".into(), out.into()]);
         return a;
     }
+    // Camera audio: whole streams where every channel is kept, only the kept
+    // channels where some were removed, nothing where all were
+    let mut cam_maps: Vec<String> = vec![];
+    if job.keep_camera_audio {
+        let mut first = 0u32;
+        for (si, &n) in camera_streams.iter().enumerate() {
+            let kept: Vec<u32> = (0..n).filter(|k| !job.removed_camera_channels.contains(&(first + k))).collect();
+            first += n;
+            if kept.len() == n as usize {
+                cam_maps.push(format!("0:a:{si}"));
+            } else if !kept.is_empty() {
+                let pan: String = kept.iter().enumerate().map(|(o, k)| format!("|c{o}=c{k}")).collect();
+                graph.push(format!("[0:a:{si}]pan={}c{pan}[cam{si}]", kept.len()));
+                cam_maps.push(format!("[cam{si}]"));
+            }
+        }
+    }
     a.extend(["-filter_complex".into(), graph.join(";")]);
     a.extend(["-map".into(), "0:v:0".into()]);
     for ri in 0..job.recorders.len() {
         a.extend(["-map".into(), format!("[r{ri}]")]);
     }
-    let cam = if job.keep_camera_audio { camera_audio_streams } else { 0 };
-    for ci in 0..cam {
-        a.extend(["-map".into(), format!("0:a:{ci}")]);
+    let cam = cam_maps.len();
+    for m in cam_maps {
+        a.extend(["-map".into(), m]);
     }
-    a.extend(["-map_metadata".into(), "0".into(), "-c:v".into(), "copy".into()]);
+    // Keep every tag of the source, not only those MOV has names for: MXF
+    // keeps its make/model (company_name, product_name), recording date and
+    // clip names, so the file reads back as the same camera
+    a.extend(["-map_metadata".into(), "0".into(), "-movflags".into(), "use_metadata_tags".into(), "-c:v".into(), "copy".into()]);
     a.extend(["-c:a".into(), "pcm_s24le".into(), "-ar".into(), SAMPLE_RATE.to_string()]);
     for (i, r) in job.recorders.iter().enumerate() {
         a.extend([format!("-metadata:s:a:{i}"), format!("title={}", r.title)]);
@@ -267,17 +291,19 @@ pub struct Report {
     pub cancelled: bool,
 }
 
-/// Render every job into `dir`. `progress(done, total, name)` is called
-/// before each clip. Never overwrites: existing names get " (2)".
-pub fn render(jobs: &[Job], kind: Kind, dir: &Path, progress: &dyn Fn(usize, usize, &str), cancel: &AtomicBool) -> Report {
+/// Render every job into `dir`. `progress(index, total, name, fraction)` is
+/// called as each clip goes, `fraction` being how far through that clip
+/// (0..1). Never overwrites: existing names get " (2)".
+pub fn render(jobs: &[Job], kind: Kind, dir: &Path, progress: &dyn Fn(usize, usize, &str, f64), cancel: &AtomicBool) -> Report {
     let mut rep = Report::default();
     for (i, job) in jobs.iter().enumerate() {
         if cancel.load(Ordering::Relaxed) {
             rep.cancelled = true;
             break;
         }
-        progress(i, jobs.len(), &job.name);
-        match render_one(job, kind, dir, cancel) {
+        progress(i, jobs.len(), &job.name, 0.0);
+        let clip_progress = |f: f64| progress(i, jobs.len(), &job.name, f);
+        match render_one(job, kind, dir, cancel, &clip_progress) {
             Ok(Some(p)) => rep.written.push(p),
             Ok(None) => {
                 rep.cancelled = true;
@@ -289,7 +315,7 @@ pub fn render(jobs: &[Job], kind: Kind, dir: &Path, progress: &dyn Fn(usize, usi
     rep
 }
 
-fn render_one(job: &Job, kind: Kind, dir: &Path, cancel: &AtomicBool) -> Result<Option<String>, String> {
+fn render_one(job: &Job, kind: Kind, dir: &Path, cancel: &AtomicBool, progress: &dyn Fn(f64)) -> Result<Option<String>, String> {
     let info = media::probe(&job.source)?;
     let streams: Vec<&serde_json::Value> = info["streams"].as_array().into_iter().flatten().collect();
     let video = streams.iter().find(|s| s["codec_type"] == "video").copied();
@@ -316,10 +342,12 @@ fn render_one(job: &Job, kind: Kind, dir: &Path, cancel: &AtomicBool) -> Result<
             }
         }
     }
-    let args = ffmpeg_args(job, kind, &part.to_string_lossy(), lead, cam_audio.len(), &channels);
+    let cam_channels: Vec<u32> = cam_audio.iter().map(|s| s["channels"].as_u64().unwrap_or(1) as u32).collect();
+    let args = ffmpeg_args(job, kind, &part.to_string_lossy(), lead, &cam_channels, &channels);
     let mut child = media::command("ffmpeg")
+        .args(["-progress", "pipe:1", "-nostats"])
         .args(&args)
-        .stdout(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("Could not run ffmpeg: {e}"))?;
@@ -332,7 +360,23 @@ fn render_one(job: &Job, kind: Kind, dir: &Path, cancel: &AtomicBool) -> Result<
         }
         s
     });
+    // How far FFmpeg has got (µs of output written), from its progress lines
+    let done_us = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let out_reader = child.stdout.take().map(|stdout| {
+        let done_us = done_us.clone();
+        std::thread::spawn(move || {
+            use std::io::BufRead;
+            for line in std::io::BufReader::new(stdout).lines().map_while(Result::ok) {
+                if let Some(v) = line.strip_prefix("out_time_us=").and_then(|v| v.trim().parse::<u64>().ok()) {
+                    done_us.store(v, Ordering::Relaxed);
+                }
+            }
+        })
+    });
     let status = loop {
+        if job.duration > 0.0 {
+            progress((done_us.load(Ordering::Relaxed) as f64 / 1e6 / job.duration).clamp(0.0, 1.0));
+        }
         if cancel.load(Ordering::Relaxed) {
             let _ = child.kill();
             let _ = child.wait();
@@ -346,6 +390,9 @@ fn render_one(job: &Job, kind: Kind, dir: &Path, cancel: &AtomicBool) -> Result<
         }
     };
     let err = err_reader.join().unwrap_or_default();
+    if let Some(r) = out_reader {
+        let _ = r.join();
+    }
     if !status.success() {
         let _ = std::fs::remove_file(&part);
         let msg = err.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("ffmpeg failed").trim().to_string();
@@ -410,6 +457,97 @@ mod tests {
         z.synced = false;
         let tracks = vec![track("Cam", true, vec![clip("c.mov", 0.0, 10.0, true)]), track("Zoom", false, vec![z])];
         assert!(plan(&tracks, false).is_empty());
+    }
+
+    #[test]
+    fn removed_camera_channels_left_out() {
+        let mut cam = track("Cam", true, vec![clip("c.mxf", 0.0, 10.0, true)]);
+        cam.removed_channels = vec![2, 3];
+        let tracks = vec![cam, track("Zoom", false, vec![clip("z.wav", 0.0, 10.0, false)])];
+        let j = &plan(&tracks, false)[0];
+        assert_eq!(j.removed_camera_channels, vec![2, 3]);
+        // C70 MXF: four mono streams; channels 3 and 4 go
+        let a = ffmpeg_args(j, Kind::Mov, "o.mov", 0.0, &[1, 1, 1, 1], &HashMap::new());
+        let maps: Vec<&str> = a.windows(2).filter(|w| w[0] == "-map").map(|w| w[1].as_str()).collect();
+        assert_eq!(maps, ["0:v:0", "[r0]", "0:a:0", "0:a:1"]);
+        // One 4-channel stream: keep channels 1 and 2 through pan
+        let a = ffmpeg_args(j, Kind::Mov, "o.mov", 0.0, &[4], &HashMap::new());
+        let graph = &a[a.iter().position(|x| x == "-filter_complex").unwrap() + 1];
+        assert!(graph.ends_with("[0:a:0]pan=2c|c0=c0|c1=c1[cam0]"), "{graph}");
+        assert!(a.contains(&"[cam0]".to_string()));
+    }
+
+    /// Needs ffmpeg on PATH: renders both camera layouts for real.
+    #[test]
+    #[ignore]
+    fn ffmpeg_accepts_removed_channel_args() {
+        let dir = std::env::temp_dir().join("shotsynq_remux_ch");
+        std::fs::create_dir_all(&dir).unwrap();
+        let run = |args: &[String]| media::command("ffmpeg").args(args).status().unwrap().success();
+        let src = |name: &str, extra: &[&str]| {
+            let p = dir.join(name);
+            let mut a: Vec<String> = ["-v", "error", "-y", "-f", "lavfi", "-i", "color=s=160x120:d=2", "-f", "lavfi", "-i", "sine=d=2"]
+                .iter().map(|s| s.to_string()).collect();
+            a.extend(extra.iter().map(|s| s.to_string()));
+            a.push(p.to_string_lossy().into_owned());
+            assert!(run(&a));
+            p.to_string_lossy().into_owned()
+        };
+        let mono4 = src("m4.mov", &["-filter_complex", "[1:a]asplit=4[a][b][c][d]", "-map", "0:v", "-map", "[a]", "-map", "[b]", "-map", "[c]", "-map", "[d]", "-c:v", "mpeg4", "-c:a", "pcm_s16le", "-t", "2"]);
+        let quad = src("q4.mov", &["-filter_complex", "[1:a]pan=4c|c0=c0|c1=c0|c2=c0|c3=c0[a]", "-map", "0:v", "-map", "[a]", "-c:v", "mpeg4", "-c:a", "pcm_s16le", "-t", "2"]);
+        let rec = src("r.wav", &["-map", "1:a", "-t", "2"]);
+        for (cam, layout) in [(mono4, vec![1u32, 1, 1, 1]), (quad, vec![4])] {
+            let mut ct = track("Cam", true, vec![clip(&cam, 0.0, 2.0, true)]);
+            ct.removed_channels = vec![2, 3];
+            let tracks = vec![ct, track("Zoom", false, vec![clip(&rec, 0.0, 2.0, false)])];
+            let job = &plan(&tracks, false)[0];
+            let out = dir.join("out.mov").to_string_lossy().into_owned();
+            assert!(run(&ffmpeg_args(job, Kind::Mov, &out, 0.0, &layout, &HashMap::new())));
+            let info = media::probe(&out).unwrap();
+            let ch: u64 = info["streams"].as_array().unwrap().iter().filter(|s| s["codec_type"] == "audio").map(|s| s["channels"].as_u64().unwrap()).sum();
+            assert_eq!(ch, 3, "recorder + two camera channels");
+        }
+        // A real render reports how far through the clip it is
+        let tracks = vec![track("Cam", true, vec![clip(&dir.join("m4.mov").to_string_lossy(), 0.0, 2.0, true)]), track("Zoom", false, vec![clip(&rec, 0.0, 2.0, false)])];
+        let seen = std::sync::Mutex::new(vec![]);
+        let out = dir.join("render");
+        let _ = std::fs::remove_dir_all(&out);
+        std::fs::create_dir_all(&out).unwrap();
+        let rep = render(&plan(&tracks, false), Kind::Mov, &out, &|_, _, _, f| seen.lock().unwrap().push(f), &AtomicBool::new(false));
+        assert_eq!(rep.written.len(), 1, "{:?}", rep.failed);
+        assert!(seen.lock().unwrap().iter().any(|&f| f > 0.5), "{:?}", seen.lock().unwrap());
+    }
+
+    /// Needs ffmpeg on PATH: a rendered MXF keeps what ShotSynq reads from
+    /// it (device, timecode, recording date).
+    #[test]
+    #[ignore]
+    fn render_keeps_camera_metadata() {
+        let dir = std::env::temp_dir().join("shotsynq_remux_meta");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("C70_001.MXF").to_string_lossy().into_owned();
+        let rec = dir.join("r.wav").to_string_lossy().into_owned();
+        let ok = |a: &[&str]| assert!(media::command("ffmpeg").args(a).status().unwrap().success());
+        ok(&["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=s=1920x1080:r=25:d=2", "-f", "lavfi", "-i", "sine=d=2", "-f", "lavfi", "-i", "sine=f=900:d=2",
+             "-map", "0:v", "-map", "1:a", "-map", "2:a", "-c:v", "mpeg2video", "-c:a", "pcm_s24le", "-ar", "48000",
+             "-timecode", "01:02:03:04", "-metadata", "creation_time=2026-12-01T10:00:00Z", &src]);
+        ok(&["-v", "error", "-y", "-f", "lavfi", "-i", "sine=d=2", &rec]);
+        let mut cam = media::load_metadata(&src).unwrap();
+        cam.synced = true;
+        let mut r = clip(&rec, 0.0, 2.0, false);
+        r.duration = cam.duration;
+        let tracks = vec![track("Cam", true, vec![cam.clone()]), track("Zoom", false, vec![r])];
+        let out = dir.join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        let rep = render(&plan(&tracks, false), Kind::Mov, &out, &|_, _, _, _| {}, &AtomicBool::new(false));
+        assert_eq!(rep.written.len(), 1, "{:?}", rep.failed);
+        let back = media::load_metadata(&rep.written[0]).unwrap();
+        assert!(cam.device.is_some());
+        assert_eq!(back.device, cam.device);
+        assert_eq!(back.timecode, "01:02:03:04");
+        assert_eq!(back.rec_start, cam.rec_start);
+        assert_eq!(back.frame_rate, cam.frame_rate);
     }
 
     #[test]

@@ -134,6 +134,21 @@
     </div>
   </div>
 
+  <!-- Clip render progress -->
+  <div class="modal-overlay" id="render-panel" style="display:none">
+    <div class="modal render-modal" role="dialog" aria-labelledby="render-title">
+      <div class="modal-title" id="render-title">Rendering clips</div>
+      <div class="render-bar"><div class="render-fill" id="render-fill"></div></div>
+      <div class="render-line"><span id="render-what"></span><span class="render-pct" id="render-pct">0%</span></div>
+      <div class="render-name" id="render-name"></div>
+      <div class="modal-actions">
+        <button type="button" class="btn" id="render-cancel">Cancel</button>
+        <button type="button" class="btn" id="render-close" style="display:none">Close</button>
+        <button type="button" class="btn next" id="render-open" style="display:none">Open folder</button>
+      </div>
+    </div>
+  </div>
+
   <script src="app.js"></script>
 
 </body>

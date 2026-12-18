@@ -12,7 +12,7 @@ fn main() {
             timecode: c["timecode"].as_str().unwrap().into(), has_timecode: true, creation_time: None,
             width: c["width"].as_u64().unwrap() as u32, height: c["height"].as_u64().unwrap() as u32,
             is_video: c["is_video"].as_bool().unwrap(), num_audio_channels: c["ch"].as_u64().unwrap() as u32,
-            fingerprint: String::new(), device: None, sample_rate: 48000, rec_start: None, audio_note: None, take_key: None, sync_tried: true, batch: 0, sync_note: None, manual: false, confirmed: false, excluded: false, device_lane: 0, pin: None, audio_loaded: true, load_error: None, waveform: vec![], features: None,
+            fingerprint: String::new(), device: None, sample_rate: 48000, rec_start: None, audio_note: None, take_key: None, sync_tried: true, batch: 0, sync_note: None, manual: false, confirmed: false, excluded: false, device_lane: 0, pin: None, audio_loaded: true, load_error: None, waveform: vec![], channel_waveforms: vec![], features: None,
             offset: c["offset"].as_f64().unwrap(), synced: c["synced"].as_bool().unwrap(), confidence: 1.0,
         }).collect();
         tr

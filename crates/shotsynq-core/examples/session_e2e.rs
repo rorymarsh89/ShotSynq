@@ -10,7 +10,7 @@ fn main() {
         let mut c = media::load_metadata(p).unwrap();
         s.add_clip(batch, c.clone());
         media::load_audio(&mut c).unwrap();
-        s.set_audio(p, c.waveform, c.features, c.audio_note, None);
+        s.set_audio(p, c.waveform, c.channel_waveforms, c.features, c.audio_note, None);
     }
     let (inputs, map) = s.sync_inputs();
     let paths: Vec<String> = map.iter().map(|&(t, c)| s.tracks[t].clips[c].path.clone()).collect();
